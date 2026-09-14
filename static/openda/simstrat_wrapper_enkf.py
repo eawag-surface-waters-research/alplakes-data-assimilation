@@ -26,6 +26,7 @@ full-state injection is active.
 
 from __future__ import print_function
 import argparse
+import hashlib
 import json
 import logging
 import numpy as np
@@ -72,6 +73,12 @@ IC_K   = 3.0e-6
 IC_EPS = 5.0e-10
 
 SNAPSHOT_FILENAME        = 'simulation-snapshot.dat'
+
+# Restart continuation guard -- copies of adapter.RESTART_MARKER / RESTART_SENTINEL (not imported:
+# this runs per member per step). The adapter sets the marker only when the run continues from an
+# OpenDA restart, so without it the guard below never fires.
+RESTART_MARKER   = 'RESTART_EXPECTED'
+RESTART_SENTINEL = -999.0
 
 # ---------------------------------------------------------------------------
 # Helper functions (unchanged from simstrat_wrapper.py)
@@ -161,6 +168,28 @@ if __name__ == '__main__':
     logger.info("[RESTART] snapshot: %s  exists=%s  size=%s",
                 snapshot_path, snap_exists,
                 os.path.getsize(snapshot_path) if snap_exists else 'N/A')
+
+    # Continuing from an OpenDA restart: this member's snapshot AND state must have been restored
+    # into the work dir. The template holds neither (no snapshot, sentinel state), so either one
+    # still missing means the restore did not happen, and running on would start the member from
+    # nothing or from the sentinel. Stop before Settings.par or the snapshot is touched.
+    if os.path.exists(RESTART_MARKER):
+        unrestored = [name for name, bad in
+                      ((SNAPSHOT_FILENAME, not snap_exists),
+                       (state_file, any(abs(t - RESTART_SENTINEL) < 1e-6 for t in T_state)))
+                      if bad]
+        if unrestored:
+            logger.error("[RESTART] %s present but %s not restored from the OpenDA restart — stopping",
+                         RESTART_MARKER, " and ".join(unrestored))
+            sys.exit(3)
+        # Fingerprints of what this member starts the step with, before anything below modifies
+        # either file. On the cycle's first step these must match this member's entry in the
+        # restart zip (local/check_openda_restart.py, test T2).
+        def _sha1(path):
+            with open(path, 'rb') as f:
+                return hashlib.sha1(f.read()).hexdigest()
+        logger.info("[RESTART-PROBE] day %.10f snapshot_sha1=%s state_sha1=%s",
+                    start_day, _sha1(snapshot_path), _sha1(state_file))
 
     settings['Simulation']['Start d'] = start_day
     settings['Simulation']['End d']   = end_day
