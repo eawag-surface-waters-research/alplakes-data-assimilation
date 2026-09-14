@@ -69,7 +69,8 @@ from assimilator.sigma_rep import (load_sigma_rep, sigma_obs_by_depth,
                                    sigma_obs_by_depth_season, log_sigma_summary,
                                    has_season_keyed_sigma_obs)
 from assimilator.functions import season_of
-from .config import FILTERS, render as render_oda, is_season_keyed, series_specs
+from .config import FILTERS, render as render_oda, is_season_keyed, series_specs, run_window_days, results_filename
+from . import restart as restart_chain
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,13 @@ THINNED_SERIES_SHARE = 0.9
 # to pair against. Dropping the observation costs one analysis out of ~365; two hours clears any
 # plausible output interval.
 FIRST_WINDOW_MIN_MINUTES = 120
+
+# Restart continuation (see adapt() step 3). The marker file in the template says "every member's
+# state must come from the OpenDA restart", and the sentinel fills the template's state file so an
+# un-restored one cannot pass for real temperatures. static/openda/simstrat_wrapper_enkf.py keeps
+# its own copy of both values, because it runs per member per step and must not import this module.
+RESTART_MARKER   = "RESTART_EXPECTED"
+RESTART_SENTINEL = -999.0
 
 # The only hand-maintained OpenDA pieces (everything else in openda_simstrat/ is
 # generated/synced). Copied into the working dir at adapt time so the working dir
@@ -129,10 +137,14 @@ def _simstrat_day_at(day_str, ref_date, hour=OBS_TARGET_HOUR):
 def _window_obs(obs, raw):
     """`obs` cut to [start_date, end_date] — the same window _build_observations writes files for.
 
-    Inclusive of the end DAY, matching that function's `day > end` test.
+    Inclusive of the end DAY, matching that function's `day > end` test. A restart cycle
+    (`_exact_window`) cuts by instant instead, (start, end], again matching _build_observations.
     """
     import pandas as pd
     start, end = raw.get("start_date"), raw.get("end_date")
+    if raw.get("_exact_window"):
+        utc = lambda s: (lambda ts: ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC"))(pd.Timestamp(s))  # noqa: E731
+        return obs[(obs["time"] > utc(start)) & (obs["time"] <= utc(end))]
     if start:
         obs = obs[obs["time"] >= pd.Timestamp(start[:10], tz="UTC")]
     if end:
@@ -239,6 +251,12 @@ def _build_observations(raw, openda_dir, model_inputs):
     ref_date     = date(SIMSTRAT_REF_YEAR, 1, 1)
     start = date.fromisoformat(raw["start_date"][:10]) if raw.get("start_date") else None
     end   = date.fromisoformat(raw["end_date"][:10])   if raw.get("end_date")   else None
+    # A restart cycle (WP4) keeps only observations in (t_start, t_end], by the exact assimilation
+    # time written below: the obs AT t_start was the previous cycle's analysis. The day filter still
+    # runs first, so only the (at most two) boundary days are timed.
+    exact = bool(raw.get("_exact_window"))
+    if exact:
+        t_start, t_end = run_window_days(raw["start_date"], raw["end_date"], exact=True)
     min_days       = raw.get("obs_min_days", 1)
     # An already-thinned file is used AS IT STANDS: each row is the day's single observation, at
     # its own time. Only a sub-daily file needs a target hour to choose one reading from many.
@@ -263,9 +281,18 @@ def _build_observations(raw, openda_dir, model_inputs):
             minutes = _utc_minutes_since_midnight(row["time"])
             if not thinned and not (target_minutes - 30 <= minutes < target_minutes + 30):
                 continue
+            if exact:
+                t_obs = _simstrat_day_at(day_str, ref_date, (minutes if thinned else target_minutes) / 60.0)
+                if not (t_start < t_obs <= t_end):
+                    continue
+                # Same guard, measured from the cycle start rather than midnight. With boundaries on
+                # the observation times a daily series never trips it; a sub-daily one can.
+                if (t_obs - t_start) * 1440.0 < FIRST_WINDOW_MIN_MINUTES:
+                    too_early += 1
+                    continue
             # The run's very first window ends at this observation; too short and OpenDA gets no
             # model rows to pair against (see FIRST_WINDOW_MIN_MINUTES).
-            if start and day == start and minutes < FIRST_WINDOW_MIN_MINUTES:
+            elif start and day == start and minutes < FIRST_WINDOW_MIN_MINUTES:
                 too_early += 1
                 continue
             depth = float(row["depth"])
@@ -274,7 +301,7 @@ def _build_observations(raw, openda_dir, model_inputs):
             cell[1] += 1
             cell[2] = minutes if thinned else target_minutes
     if too_early:
-        logger.warning(f"[adapter] dropped {too_early} observation(s) on {start} taken less than "
+        logger.warning(f"[adapter] dropped {too_early} observation(s) {'' if exact else f'on {start} '}taken less than "
                        f"{FIRST_WINDOW_MIN_MINUTES / 60:g} h after the run start — OpenDA's first "
                        f"window would be too short to yield model output")
 
@@ -398,9 +425,39 @@ def adapt(raw):
     #    (the live name OpenDA clones into each work dir and continues from).
     #    Source: the dated warmup archive in model_inputs (stable; the live
     #    model_inputs/Results/ copy may have been overwritten by later runs).
+    #
+    #    Skipped when continuing from an OpenDA restart (`_restart_in` = a restart file): each
+    #    member's state then comes from that file, restored into its work dir after the clone,
+    #    and the template must not be able to stand in for it. So the template snapshot is
+    #    REMOVED, temperature_state.txt is filled with RESTART_SENTINEL (the right size, but
+    #    no usable values), and RESTART_MARKER tells the wrapper to stop if either reaches
+    #    Simstrat un-restored. Otherwise a failed restore would silently start every member
+    #    from the warmup again. "" (the cold start of a chain) and None take the warmup path.
     # ------------------------------------------------------------------
+    restart_in = raw.get("_restart_in")
+    marker     = os.path.join(template_dir, RESTART_MARKER)
     dated = sorted(glob.glob(os.path.join(model_inputs, "simulation-snapshot_*.dat")))
-    if not dated:
+    if not restart_in and os.path.exists(marker):
+        os.remove(marker)       # a template reused from a restart cycle must not carry it on
+    if restart_in:
+        if not os.path.isfile(restart_in):
+            raise FileNotFoundError(f"OpenDA restart file not found: {restart_in}")
+        if not dated:
+            raise FileNotFoundError(f"no simulation-snapshot_*.dat in {os.path.relpath(model_inputs, ROOT)} "
+                                    f"— needed for the grid size of the restart template")
+        live_snap = os.path.join(template_dir, "Results", "simulation-snapshot.dat")
+        if os.path.exists(live_snap):
+            os.remove(live_snap)
+        # Grid size only; the warmup's values never reach the template.
+        n = len(read_snapshot(dated[-1], par_path=os.path.join(template_dir, "Settings.par")).model["T"])
+        with open(os.path.join(template_dir, "temperature_state.txt"), "w") as f:
+            f.write(f"{RESTART_SENTINEL:.6f}\n" * n)
+        with open(marker, "w") as f:
+            f.write(f"{restart_in}\n")
+        logger.info(f"[adapter] continuing from restart {restart_in}: warmup skipped, template "
+                    f"snapshot removed, temperature_state.txt = {n} x {RESTART_SENTINEL:g}, "
+                    f"{RESTART_MARKER} set")
+    elif not dated:
         logger.warning(f"[adapter] no simulation-snapshot_*.dat in "
                        f"{os.path.relpath(model_inputs, ROOT)} — skipping warmup sync")
     else:
@@ -602,7 +659,8 @@ def run_openda(cfg, ensemble_raw, ensemble_base, n_members, skip_oda=False,
         # years declares series that have no file — murten covers 2022-2026 with 35 depths against
         # the 18 that report in 2025, so 70 series were declared and 36 written, and OpenDA died
         # looking for the other 34. The guard after adapt() catches any residual disagreement.
-        obs_for_sigma = _window_obs(load_obs(resolve_obs_path(ensemble_raw)), ensemble_raw)
+        obs_for_sigma = _window_obs(load_obs(resolve_obs_path(ensemble_raw)),
+                                    {**ensemble_raw, "_exact_window": bool(cfg.get("openda_restart"))})
         obs_std = (sigma_obs_by_depth_season(obs_for_sigma, ensemble_raw, sigma_table)
                    or sigma_obs_by_depth(obs_for_sigma, ensemble_raw, sigma_table))
         split = is_season_keyed(obs_std)
@@ -611,11 +669,31 @@ def run_openda(cfg, ensemble_raw, ensemble_base, n_members, skip_oda=False,
                     else "[sigma] OpenDA series: one per depth, RMS "
                          "(approximate within a season)")
 
+    # Restart chain (opt-in, see openda/restart.py). Decided before the adapter, because it decides
+    # whether the template gets the warmup. Without "openda_restart" every value below is None and
+    # the adapter, the render and the launch run exactly as before.
+    restart_cfg = cfg.get("openda_restart")
+    restart_in = restart_dir = restart_id = run_end_day = cycle_seed = None
+    if restart_cfg:
+        # OpenDA's obs-perturbation seed for this cycle, keyed on (rng_seed, cycle end) — F7: left
+        # unset, every cycle would reuse the identical draw. Same default rng_seed as the native EnKF.
+        cycle_seed = restart_chain.cycle_seed(ensemble_raw.get("rng_seed", 42), ensemble_raw["end_date"])
+        logger.info(f"[restart] OpenDA initialSeed {cycle_seed} (rng_seed {ensemble_raw.get('rng_seed', 42)}, "
+                    f"cycle end {ensemble_raw['end_date']})")
+        restart_dir = resolve_root(os.path.expanduser(restart_cfg.get("dir") or os.path.join(openda_dir, "restart")))
+        # A restart cycle runs (previous analysis, this analysis] — start_date/end_date are instants.
+        run_start_day, run_end_day = run_window_days(ensemble_raw["start_date"], ensemble_raw["end_date"], exact=True)
+        restart_id = {"lake": ensemble_raw["lake"], "filter": filter_type, "n_members": n_members}
+        restart_in = restart_chain.select_restart(restart_dir, run_start_day, restart_id)
+
     # --- 4. adapter (always): sync inputs/forcings/warmup + build observations,
     #         returning the auto-detected obs depth list for the render below ----
     logger.info(f"[4/5] adapt framework -> {display_path(openda_dir)}")
-    obs_depths, n_analysis, n_series = adapt({**ensemble_raw, "openda_dir": openda_dir,
-                                              "_season_series": is_season_keyed(obs_std)})
+    adapt_raw = {**ensemble_raw, "openda_dir": openda_dir, "_season_series": is_season_keyed(obs_std)}
+    if restart_cfg:
+        adapt_raw["_restart_in"] = restart_in
+        adapt_raw["_exact_window"] = True
+    obs_depths, n_analysis, n_series = adapt(adapt_raw)
 
     # The config below declares one timeSeries per entry of series_specs; the adapter has just
     # written one file per series it found days for. A disagreement is fatal INSIDE OpenDA — it
@@ -654,7 +732,7 @@ def run_openda(cfg, ensemble_raw, ensemble_base, n_members, skip_oda=False,
     # obs_std was resolved before step 4 — it decides the series set the adapter wrote.
     oda_file = render_oda(openda_dir, filter_type, n_members, obs_depths,
                           ensemble_raw["start_date"], ensemble_raw["end_date"],
-                          obs_std=obs_std, max_threads=max_threads)
+                          obs_std=obs_std, max_threads=max_threads, restart=restart_in, seed=cycle_seed)
     logger.info(f"[5/5] rendered {oda_file} + chain for filter={filter_type} "
                 f"(Results/work0..N, {len(obs_depths)} obs depths, maxThreads={max_threads})")
     # OpenDA launch: build the full OpenDA environment in-process from cfg["openda_bin"] (the dir
@@ -693,6 +771,8 @@ def run_openda(cfg, ensemble_raw, ensemble_base, n_members, skip_oda=False,
     # Results/ holds both the per-member work dirs (Results/work0..N) and the PythonResultWriter
     # output; create it up front so OpenDA's result writer has somewhere to write.
     os.makedirs(os.path.join(openda_dir, "Results"), exist_ok=True)
+    if restart_cfg:
+        restart_chain.clear_openda_output(openda_dir, restart_dir)
     start_persistent_container(cfg, container, openda_dir, mount_base, image)
     logger.info(f"      started 1 persistent Simstrat container ({container})")
     logger.info(f"      {oda_exe} {oda_file}  (cwd={os.path.relpath(openda_dir, ROOT)})")
@@ -716,6 +796,14 @@ def run_openda(cfg, ensemble_raw, ensemble_base, n_members, skip_oda=False,
         logger.info(f"      removed persistent Simstrat container ({container})")
     elapsed = time.perf_counter() - t0
 
+    # The cycle counts as done only once its restart is in the chain. A run that raised above
+    # never reaches this, so the chain is left exactly as it was and the cycle can be re-run.
+    if restart_cfg:
+        restart_chain.commit_restart(openda_dir, restart_dir, run_end_day, restart_id, restart_in,
+                                     extra={"start_date": str(ensemble_raw["start_date"]),
+                                            "end_date": str(ensemble_raw["end_date"]),
+                                            "openda_seed": cycle_seed})
+
     # Tidy the run dir: OpenDA writes its run log into the .oda cwd — move it into log/.
     log_src = os.path.join(openda_dir, "openda_logfile.txt")
     if os.path.isfile(log_src):
@@ -730,15 +818,36 @@ def run_openda(cfg, ensemble_raw, ensemble_base, n_members, skip_oda=False,
                     for i in range(1, n_members + 1)]
 
     results_dir = cfg.get("results_dir", "Results")
-    for i, member_file in enumerate(member_files, start=1):
-        if os.path.exists(member_file):
-            dst_dir = os.path.join(openda_dir, f"ensemble{i}", results_dir)
-            os.makedirs(dst_dir, exist_ok=True)
-            shutil.copy2(member_file, os.path.join(dst_dir, "T_out.dat"))
+    if restart_cfg:
+        # A restart cycle's work dirs hold ONLY this cycle (re-cloned every run), so the members'
+        # trajectories are appended rather than copied, and the mean and the summary are built from
+        # the whole chain so far. The per-run result file and log are archived first: the next
+        # cycle overwrites both, and T2b needs this cycle's analysis increments.
+        arch = restart_chain.archive_cycle(openda_dir, run_end_day, [
+            os.path.join(openda_dir, "Results", results_filename(filter_type)),
+            os.path.join(openda_dir, "log", "openda_logfile.txt")] + [
+            (os.path.join(work_base, f"work{k}", "simstrat_wrapper_enkf.log"), f"wrapper_work{k}.log")
+            for k in range(n_members + 1)])
+        run_start_day = run_window_days(ensemble_raw["start_date"], ensemble_raw["end_date"], exact=True)[0]
+        chain_files = [os.path.join(openda_dir, f"ensemble{i}", results_dir, "T_out.dat")
+                       for i in range(1, n_members + 1)]
+        counts = [restart_chain.append_trajectory(dst, src, run_start_day)
+                  for src, dst in zip(member_files, chain_files)]
+        member_files = chain_files
+        logger.info(f"      appended member trajectories -> ensemble{{1..{n_members}}}/{results_dir}/T_out.dat "
+                    f"(kept {counts[0][0]} + added {counts[0][1]} rows per member); "
+                    f"cycle outputs archived -> {os.path.relpath(arch, openda_dir)}")
+    else:
+        for i, member_file in enumerate(member_files, start=1):
+            if os.path.exists(member_file):
+                dst_dir = os.path.join(openda_dir, f"ensemble{i}", results_dir)
+                os.makedirs(dst_dir, exist_ok=True)
+                shutil.copy2(member_file, os.path.join(dst_dir, "T_out.dat"))
     mean_path = mean_traj_path(openda_dir, filter_type)
     accumulate_mean(member_files, mean_path)
-    logger.info(f"      mirrored member trajectories -> ensemble{{1..{n_members}}}/{results_dir}/T_out.dat "
-                f"+ {os.path.basename(mean_path)}")
+    if not restart_cfg:
+        logger.info(f"      mirrored member trajectories -> ensemble{{1..{n_members}}}/{results_dir}/T_out.dat "
+                    f"+ {os.path.basename(mean_path)}")
 
     obs_csv = resolve_obs_path(ensemble_raw)
     out_csv, skill = report_summary("openda", filter_type, member_files, ensemble_raw["lake"], obs_csv, openda_dir)
