@@ -177,7 +177,7 @@ def resolve_sigma_rep_scale(cfg, depth, month=None):
     return _depth_stepped(spec, depth, 1.0)
 
 
-def resolve_scalar_sigma_obs(cfg, month=None):
+def resolve_scalar_sigma_obs(cfg, month=None, key="sigma_obs"):
     """The config's `sigma_obs` -- a plain scalar, or a season-keyed dict of scalars
 
         "sigma_obs": {"mixed": 0.31, "stratified": 0.55}
@@ -195,14 +195,18 @@ def resolve_scalar_sigma_obs(cfg, month=None):
     them -- wrong in both at once, and most wrong on the lake with the widest split.
 
     A season-keyed value REQUIRES `month`; passing None raises rather than silently picking one.
+
+    `key` reads a different config entry with the same scalar-or-season-keyed-dict shape -- e.g.
+    "sigma_obs_oxygen" for the joint T+O2 EnKF's O2 term, which has no sigma_rep table of its own
+    and so stops at this same rung (see joint_enkf.py's sigma_o2 resolution).
     """
-    spec = cfg["sigma_obs"]
+    spec = cfg[key]
     if _is_season_keyed(spec):
         if month is None:
-            raise ValueError("sigma_obs is season-keyed, so resolving it needs a month")
+            raise ValueError(f"{key} is season-keyed, so resolving it needs a month")
         season = season_of(month)
         if season not in spec:
-            raise ValueError(f"sigma_obs has no {season!r} entry (has {sorted(spec)})")
+            raise ValueError(f"{key} has no {season!r} entry (has {sorted(spec)})")
         spec = spec[season]
     return float(spec)
 

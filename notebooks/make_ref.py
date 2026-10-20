@@ -33,7 +33,7 @@ DEFAULT_LAKES = ["aegeri", "geneva", "greifensee", "hallwil", "maggiore", "murte
 REF_DIR = "ref"   # Simstrat Output Path -> inputs/<lake>/ref/ (where load_e0 looks first)
 
 
-def make_ref_one(lake, start, end, image, dry_run):
+def make_ref_one(lake, start, end, image, dry_run, out_dir=REF_DIR):
     """Run one lake's free reference. Returns (ok, log); output buffered for clean parallel logs."""
     log = []
     inp = os.path.join(ROOT, "inputs", lake)
@@ -52,13 +52,13 @@ def make_ref_one(lake, start, end, image, dry_run):
     par["Simulation"]["End d"]   = datetime_to_simstrat_time(end, ref)
     # Warm start: read the snapshot (seeded below), then run forward unperturbed.
     par["Simulation"]["Continue from last snapshot"] = True
-    par["Output"]["Path"] = REF_DIR
+    par["Output"]["Path"] = out_dir
 
     ref_par = "Settings_ref.par"
     with open(os.path.join(inp, ref_par), "w") as f:
         json.dump(par, f, indent=4)
 
-    ref_dir = os.path.join(inp, REF_DIR)
+    ref_dir = os.path.join(inp, out_dir)
     if not dry_run:
         shutil.rmtree(ref_dir, ignore_errors=True)   # clean: Simstrat appends to *_out.dat
         os.makedirs(ref_dir, exist_ok=True)
@@ -96,6 +96,8 @@ def main():
                     help="Simstrat Docker image")
     ap.add_argument("--jobs", "-j", type=int, default=4,
                     help="Lakes in parallel (each its own container; keep <= CPU cores)")
+    ap.add_argument("--out-dir", default=REF_DIR,
+                    help=f"Output Path under inputs/<lake>/ (default: {REF_DIR})")
     ap.add_argument("--dry-run", action="store_true", help="Print docker commands, run nothing")
     args = ap.parse_args()
 
@@ -108,7 +110,7 @@ def main():
           f"({workers} in parallel)\n")
     results = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(make_ref_one, lk, start, end, args.image, args.dry_run): lk
+        futures = {pool.submit(make_ref_one, lk, start, end, args.image, args.dry_run, args.out_dir): lk
                    for lk in lakes}
         for fut in concurrent.futures.as_completed(futures):
             ok, block = fut.result()
