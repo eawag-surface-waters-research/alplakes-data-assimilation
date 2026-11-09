@@ -20,7 +20,7 @@ state_files below saved and restored, and the chain's template methods.
 import os
 import math
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from ...config import utc
 from ...observations import load_obs, STATION
@@ -28,14 +28,14 @@ from ...openda.binding import OpenDABinding
 from ...openda.config import write
 from ...report import display_path
 from ...sigma import sigma_obs_spec, should_season_split
-from .model import WARM_START, find_mdf, runid, mdf_value, reference_date, grid_size, load_stations, nearest_layer
+from .model import (WARM_START, TRAJECTORY, MJD_EPOCH, find_mdf, runid, mdf_value, reference_date, grid_size,
+                    load_stations, layer_depths, nearest_layer)
 
 logger = logging.getLogger(__name__)
 
 STATIC_OPENDA = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))), "static", "openda", "delft3d")
 
-MJD_EPOCH   = datetime(1858, 11, 17)
 NOOS_TIME   = "%Y%m%d%H%M"
 WSTRES_FILE = "wstres.line"
 NOT_YET     = "the Delft3D restart chain is not implemented yet"
@@ -227,7 +227,8 @@ class Delft3DOpenDA(OpenDABinding):
         """One NOOS series per (station, depth) observed in the run, at the layer nearest the depth."""
         if should_season_split(cfg) or isinstance(sigma_obs_spec(cfg), dict):
             raise ValueError("Delft3D takes one sigma_obs for the run (no seasonal sigma yet)")
-        layer_depths, cells = load_stations(cfg["model_inputs_path"])
+        cells  = load_stations(cfg["model_inputs_path"])
+        layers = layer_depths(cfg["model_inputs_path"])
         obs = load_obs(cfg["obs_file"]).dropna(subset=["value"])
         start, end = utc(cfg["start_date"]), utc(cfg["end_date"])
         obs = obs[(obs["time"] > start) & (obs["time"] <= end)]
@@ -242,7 +243,7 @@ class Delft3DOpenDA(OpenDABinding):
         os.makedirs(stoch_dir, exist_ok=True)
         series = []
         for (station, depth), rows in obs.groupby([STATION, "depth"]):
-            sid, layer = series_id(station, depth), nearest_layer(layer_depths, depth)
+            sid, layer = series_id(station, depth), nearest_layer(layers, depth)
             m, n = cells[station]
             rows = rows.sort_values("time")
             with open(os.path.join(stoch_dir, f"{sid}.noo"), "w", newline="\n") as f:
@@ -354,10 +355,10 @@ class Delft3DOpenDA(OpenDABinding):
                 and not (name.startswith("tri-rst.") and name != WARM_START))
 
     def model_time(self, t):
-        return (utc(t) - MJD_EPOCH.replace(tzinfo=timezone.utc)).total_seconds() / 86400.0
+        return (utc(t) - MJD_EPOCH).total_seconds() / 86400.0
 
     def model_epoch(self):
-        return MJD_EPOCH
+        return MJD_EPOCH.replace(tzinfo=None)
 
     def seed_template(self, model_inputs, template_dir):
         """The warm start is the template's tri-rst.restart-in, copied with the model inputs."""
@@ -372,8 +373,7 @@ class Delft3DOpenDA(OpenDABinding):
         return []
 
     def work_output(self, openda_dir, i):
-        template_dir = os.path.join(openda_dir, "stochModel", "template")
-        return os.path.join(openda_dir, "Results", f"work{i}", f"trih-{runid(template_dir)}.nc")
+        return os.path.join(openda_dir, "Results", f"work{i}", TRAJECTORY)
 
     def container(self, model_cfg):
         model_cfg = model_cfg or {}

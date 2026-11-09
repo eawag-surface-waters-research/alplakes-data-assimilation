@@ -1,6 +1,7 @@
 """The Delft3D binding's OpenDA files for a tiny fake setup (no Delft3D, no OpenDA run): the
 observations as NOOS series at the nearest layer, the predictors, the wind noise on the wind file's
 grid, and the run's times in the mdf with its Wstres line kept aside."""
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -33,10 +34,29 @@ dy = 500
 TIME = 0.0 hours since 2024-01-01 00:00:00 +00:00
 """
 
-STATIONS = '{"layer_depths": [20.0, 5.0, 1.0], "stations": {"North": [2, 3], "South": [7, 5]}}'
+STATIONS = '{"North": [2, 3], "South": [7, 5]}'
+LAYERS   = [20.0, 5.0, 1.0]                 # layer centre depths, layer 1 first
 
 NOISE = {"variables": {"windu": {"sigma_mps": 1.1, "temporal_correlation_h": 6.0, "spatial_correlation_m": 5000},
                        "windv": {"sigma_mps": 1.1, "temporal_correlation_h": 6.0, "spatial_correlation_m": 5000}}}
+
+
+def write_trih(path, seconds, names, temp, layers=LAYERS, ref="2024-01-01 00:00:00"):
+    """A Delft3D history file with what is read from it: temp[time, station, layer]."""
+    import netCDF4
+    temp = np.asarray(temp, dtype=float)
+    with netCDF4.Dataset(path, "w") as d:
+        for dim, n in (("time", None), ("NOSTAT", len(names)), ("strlen20", 20), ("K_LYR", len(layers)),
+                       ("KMAXOUT_RESTR", len(layers)), ("LSTSCI", 1)):
+            d.createDimension(dim, n)
+        t = d.createVariable("time", "f8", ("time",))
+        t.units = f"seconds since {ref}"
+        t[:] = seconds
+        d.createVariable("NAMST", "S1", ("NOSTAT", "strlen20"))[:] = netCDF4.stringtochar(
+            np.array([n.ljust(20) for n in names], dtype="S20"))
+        d.createVariable("ZK_LYR", "f4", ("K_LYR",))[:] = -np.asarray(layers)
+        d.createVariable("GRO", "f4", ("time", "LSTSCI", "KMAXOUT_RESTR", "NOSTAT"))[:] = \
+            temp.transpose(0, 2, 1)[:, None, :, :]
 
 
 def _setup(tmp_path, rows):
@@ -46,8 +66,9 @@ def _setup(tmp_path, rows):
     (inputs / "WindU.amu").write_text(WIND_HEADER)
     (inputs / "WindV.amv").write_text(WIND_HEADER)
     (inputs / "stations.json").write_text(STATIONS)
-    for f in ("tri-rst.restart-in", "trim-Run.nc", "trih-Run.nc", "tri-rst.Run.20240101.000000"):
+    for f in ("tri-rst.restart-in", "trim-Run.nc", "tri-rst.Run.20240101.000000"):
         (inputs / f).write_bytes(b"\0")
+    write_trih(inputs / "trih-Run.nc", [0.0], ["North", "South"], np.zeros((1, 2, 3)))
     pd.DataFrame(rows, columns=["station", "time", "depth", "value"]).to_csv(tmp_path / "obs.csv", index=False)
     return {"lake": "fake", "model": "delft3d", "engine": "openda", "algorithm": "EnKF", "n_members": 3,
             "start_date": "2024-10-06", "end_date": "2024-10-07", "sigma_obs": 0.1,

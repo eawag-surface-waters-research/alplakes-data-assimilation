@@ -36,6 +36,18 @@ def has_stations(obs):
     return STATION in obs.columns
 
 
+def station_column(station, depth):
+    """A spatial model's output column: '<station>@<depth>'."""
+    return f"{station}@{depth:g}"
+
+
+def station_columns(columns, station):
+    """(column indices, depths) of `station` in a spatial model's output columns, by depth."""
+    found = sorted((float(c.rsplit("@", 1)[1]), i) for i, c in enumerate(columns)
+                   if c.rsplit("@", 1)[0] == station)
+    return [i for _, i in found], np.array([d for d, _ in found])
+
+
 def bin_hourly(obs):
     """One mean value per ([station,] depth, hour), the hour centred on its label: [HH-30min, HH+30min)."""
     obs = obs.copy()

@@ -1,15 +1,18 @@
 """The Delft3D-FLOW model adapter: the 3D lake model, run under the OpenDA engine only.
 
 Model inputs: a runnable Delft3D-FLOW setup (one <runid>.mdf), its warm start tri-rst.restart-in,
-the map file trim-<runid>.nc (OpenDA's map reader needs a valid one before the first run) and
-stations.json, the station table:
+the map and history files trim-/trih-<runid>.nc (OpenDA's readers need valid ones before the first
+run; the history file also gives the layer depths) and stations.json, the station table:
 
-    {"layer_depths": [280.3, ..., 1.115, -0.295],     layer centre depths (m), layer 1 first
-     "stations": {"Castagnola": [73, 55], ...}}       station -> grid cell (m, n)
+    {"Castagnola": [73, 55], "Figino": [21, 54], ...}       station -> grid cell (m, n)
 
-Observations name their station (observations.STATION); each depth is compared with the model
-layer nearest to it. The members live in OpenDA's work dirs, so ensemble_base holds no copies, and
-the forcing noise is made by OpenDA (openda.py), so the python-engine methods are not implemented.
+Observations name their station (observations.STATION); each depth is assimilated at the model
+layer nearest to it. A member's trajectory is stations_T.csv: time in Modified Julian Days, one
+column per station and layer, '<station>@<depth>' (observations.station_column). The wrapper
+appends each window's rows from the history file, which every window's run overwrites.
+
+The members live in OpenDA's work dirs, so ensemble_base holds no copies, and the forcing noise is
+made by OpenDA (openda.py), so the python-engine methods are not implemented.
 """
 import os
 import re
@@ -18,12 +21,16 @@ import json
 import logging
 from datetime import datetime, timezone
 
+import numpy as np
+
 from ..base import ForwardModel
 
 logger = logging.getLogger(__name__)
 
 WARM_START = "tri-rst.restart-in"
 STATIONS   = "stations.json"
+TRAJECTORY = "stations_T.csv"
+MJD_EPOCH  = datetime(1858, 11, 17, tzinfo=timezone.utc)
 
 
 def find_mdf(folder):
@@ -59,15 +66,59 @@ def grid_size(text):
 
 
 def load_stations(model_inputs):
-    """The station table: (layer centre depths, {station: (m, n)})."""
+    """The station table: {station: (m, n)}."""
     with open(os.path.join(model_inputs, STATIONS), encoding="utf-8") as f:
-        table = json.load(f)
-    return [float(d) for d in table["layer_depths"]], {s: tuple(c) for s, c in table["stations"].items()}
+        return {s: tuple(c) for s, c in json.load(f).items()}
 
 
-def nearest_layer(layer_depths, depth):
+def history_file(folder):
+    return os.path.join(folder, f"trih-{runid(folder)}.nc")
+
+
+def read_trih(path):
+    """A history file: (times in MJD days, station names, layer centre depths in m below the
+    reference level with layer 1 first, temperature[time, station, layer])."""
+    import netCDF4
+    with netCDF4.Dataset(path) as d:
+        t = d.variables["time"]
+        ref = datetime.fromisoformat(t.units.split("since", 1)[1].strip()[:19]).replace(tzinfo=timezone.utc)
+        days = (ref - MJD_EPOCH).total_seconds() / 86400.0 + np.asarray(t[:], dtype=float) / 86400.0
+        names = [str(s).strip() for s in netCDF4.chartostring(d.variables["NAMST"][:])]
+        depths = -np.asarray(d.variables["ZK_LYR"][:], dtype=float)
+        temp = np.asarray(d.variables["GRO"][:, 0, :, :], dtype=float).transpose(0, 2, 1)
+    return days, names, depths, temp
+
+
+def layer_depths(model_inputs):
+    """The layer centre depths (m below the reference level), layer 1 first, from the history file."""
+    return list(read_trih(history_file(model_inputs))[2])
+
+
+def nearest_layer(depths, depth):
     """The 1-based layer whose centre is nearest `depth` (m below the surface)."""
-    return min(range(len(layer_depths)), key=lambda i: abs(layer_depths[i] - depth)) + 1
+    return min(range(len(depths)), key=lambda i: abs(depths[i] - depth)) + 1
+
+
+def append_window(trih_path, csv_path):
+    """Append a window's history to a member's trajectory: the rows after its last time (the
+    window's first row repeats the previous window's last time)."""
+    from ...observations import station_column      # not at import: it loads pandas
+    days, names, depths, temp = read_trih(trih_path)
+    columns = [station_column(s, d) for s in names for d in depths]
+    new, last = not os.path.isfile(csv_path), -np.inf
+    if not new:
+        with open(csv_path) as f:
+            rows = f.read().strip().split("\n")
+        if rows[0].split(",")[1:] != columns:
+            raise ValueError(f"{csv_path}: the stations or layers changed between windows")
+        if len(rows) > 1:
+            last = float(rows[-1].split(",", 1)[0])
+    with open(csv_path, "a", newline="\n") as f:
+        if new:
+            f.write(",".join(["time"] + columns) + "\n")
+        for day, row in zip(days, temp.reshape(len(days), -1)):
+            if day > last + 1e-6:               # the CSV keeps 1e-8 d
+                f.write(f"{day:.8f}," + ",".join(f"{v:.4f}" for v in row) + "\n")
 
 
 def _python_engine_only(name):
@@ -95,7 +146,7 @@ class Delft3D(ForwardModel):
         except FileNotFoundError:
             return False
         return all(os.path.isfile(os.path.join(model_inputs, f))
-                   for f in (WARM_START, STATIONS, f"trim-{rid}.nc"))
+                   for f in (WARM_START, STATIONS, f"trim-{rid}.nc", f"trih-{rid}.nc"))
 
     def warmup_snapshot(self, model_inputs):
         path = os.path.join(model_inputs, WARM_START)
@@ -115,19 +166,31 @@ class Delft3D(ForwardModel):
         return []
 
     def member_output_file(self, ensemble_base, member_id, results_dir):
-        return os.path.join(ensemble_base, results_dir, f"member{member_id}", "trih.nc")
+        return os.path.join(ensemble_base, results_dir, f"member{member_id}_{TRAJECTORY}")
 
     def mean_traj_path(self, ensemble_base, algorithm):
-        return os.path.join(ensemble_base, f"mean_{algorithm.lower()}_stations.csv")
+        return os.path.join(ensemble_base, f"{TRAJECTORY[:-4]}_{algorithm.lower()}_mean.csv")
+
+    def read_output(self, path):
+        """A trajectory -> (MJD days, column labels '<station>@<depth>', temperatures[time, column])."""
+        import pandas as pd
+        df = pd.read_csv(path)
+        return df.iloc[:, 0].to_numpy(dtype=float), np.array(df.columns[1:]), df.iloc[:, 1:].to_numpy(dtype=float)
+
+    def accumulate_mean(self, member_files, mean_path):
+        """Write the members' mean trajectory, over the members present at each time."""
+        import pandas as pd
+        frames = [pd.read_csv(f) for f in member_files if os.path.exists(f)]
+        if frames:
+            pd.concat(frames).groupby("time", as_index=False).mean().to_csv(
+                mean_path, index=False, float_format="%.8f")
+
+    def output_epoch(self):
+        return MJD_EPOCH
 
     def openda_binding(self):
         from .openda import Delft3DOpenDA
         return Delft3DOpenDA()
-
-    # Not yet: reading the stations' output for the run summary.
-    read_output     = _python_engine_only("read_output")
-    accumulate_mean = _python_engine_only("accumulate_mean")
-    output_epoch    = _python_engine_only("output_epoch")
 
     # The python engine's methods.
     read_forcing         = _python_engine_only("read_forcing")

@@ -6,8 +6,9 @@ the member's noisy wind and the analysed restart; it reads the predictors and th
 the model's output itself (D3DWrapper.xml). This script only runs Delft3D, inside the engine's
 persistent container (template/model.json), with the mdf's wind drag put back for the run:
 OpenDA's mdf writer corrupts a Wstres line, so the binding keeps it in wstres.line and the mdf
-OpenDA sees never has one. The engine side of this contract is
-assimilator/models/delft3d/openda.py.
+OpenDA sees never has one. After the run it appends the window's station temperatures to the
+member's trajectory (stations_T.csv): the next window's run overwrites the history file. The
+engine side of this contract is assimilator/models/delft3d/openda.py.
 
 Usage: run_delft3d.py <runid>
 """
@@ -18,8 +19,11 @@ import subprocess
 import sys
 import time
 
-# This file lives at <openda_dir>/stochModel/bin/.
+# This file lives at <openda_dir>/stochModel/bin/; the assimilator package is found through
+# PYTHONPATH, set by the engine.
 OPENDA_DIR  = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from assimilator.models.delft3d.model import TRAJECTORY, append_window     # noqa: E402
+
 WSTRES_FILE = "wstres.line"
 RESTART_IN  = "tri-rst.restart-in"
 
@@ -91,6 +95,8 @@ def main():
         code = run_delft3d()
     finally:
         strip_wstres(mdf)                       # the mdf OpenDA reads back never has Wstres
+    if code == 0:
+        append_window(f"trih-{sys.argv[1]}.nc", TRAJECTORY)
     logger.info("Model finished (exit %d)", code)   # counted by the engine
     logger.info("[TIMING] %s | %.1f s", os.path.basename(os.getcwd()), time.perf_counter() - t0)
     if code != 0:

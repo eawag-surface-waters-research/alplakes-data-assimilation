@@ -2,12 +2,13 @@
 
 From members 1..N (not the control), written to the run's folder:
 
-  <lake>_<engine>_<label>.csv    time, depth, T_mean, T_std
+  <lake>_<engine>_<label>.csv    time, depth, T_mean, T_std (and station, for a spatial model)
   <lake>_<engine>_<label>.json   the mean scored against the run's observations, binned as the
                                  engines assimilate them, at the depths the model outputs (model
                                  interpolated in depth, nearest output time). bias = model - obs.
                                  These observations were assimilated: an analysis fit, not a
-                                 withheld test. Both engines are scored the same way.
+                                 withheld test. Both engines are scored the same way. A spatial
+                                 model (stations) is scored at each observation's own station.
 """
 import os
 import json
@@ -15,7 +16,7 @@ import logging
 import numpy as np
 import pandas as pd
 
-from .observations import load_obs, filter_obs_to_model_depths
+from .observations import STATION, load_obs, filter_obs_to_model_depths, station_columns
 from .report import display_path
 
 logger = logging.getLogger(__name__)
@@ -36,14 +37,16 @@ def _load_members(member_files, model):
     return times[:n], depths, arr.mean(axis=0), arr.std(axis=0, ddof=1)
 
 
-def _write_csv(times, depths, mean, std, out_csv):
+def _write_csv(times, depths, mean, std, out_csv, spatial=False):
     T, D = mean.shape
-    pd.DataFrame({
-        "time":   np.repeat(times, D),
-        "depth":  np.tile(depths, T),
-        "T_mean": mean.ravel(),
-        "T_std":  std.ravel(),
-    }).to_csv(out_csv, index=False, float_format="%.4f")
+    cols = {"time": np.repeat(times, D)}
+    if spatial:         # columns '<station>@<depth>'
+        cols[STATION] = np.tile([c.rsplit("@", 1)[0] for c in depths], T)
+        cols["depth"] = np.tile([float(c.rsplit("@", 1)[1]) for c in depths], T)
+    else:
+        cols["depth"] = np.tile(depths, T)
+    pd.DataFrame({**cols, "T_mean": mean.ravel(), "T_std": std.ravel()}).to_csv(
+        out_csv, index=False, float_format="%.4f")
 
 
 def _r(x):
@@ -76,9 +79,10 @@ def _score(times, depths, mean, std, obs_csv, model):
     if obs.empty:
         return None
 
-    obs = filter_obs_to_model_depths(obs, [abs(float(d)) for d in depths])
-    if obs.empty:
-        return None
+    if not model.spatial:
+        obs = filter_obs_to_model_depths(obs, [abs(float(d)) for d in depths])
+        if obs.empty:
+            return None
 
     ref   = model.output_epoch()
     o_day = (pd.to_datetime(obs["time"], utc=True) - ref).dt.total_seconds().to_numpy() / 86400.0
@@ -91,22 +95,40 @@ def _score(times, depths, mean, std, obs_csv, model):
     left = np.clip(idx - 1, 0, len(times) - 1)
     ti   = np.where(np.abs(times[left] - o_day) < np.abs(times[idx] - o_day), left, idx)
     keep = np.abs(times[ti] - o_day) <= dt
-    ti, o_d, o_v = ti[keep], o_d[keep], o_v[keep]
+    o_s = obs[STATION].to_numpy() if model.spatial else np.full(len(o_d), "")
+    ti, o_d, o_v, o_s = ti[keep], o_d[keep], o_v[keep], o_s[keep]
     if len(o_v) == 0:
         return None
 
-    # interpolate model mean/std in depth to each obs depth (few unique depths)
-    m_mean = np.empty(len(o_d))
-    m_std  = np.empty(len(o_d))
-    for d in np.unique(o_d):
-        sel = o_d == d
-        j0, j1, w = _depth_interp(depths, model.obs_to_sim_col(d))   # obs depth -> model coord
-        m_mean[sel] = mean[ti[sel], j0] * (1 - w) + mean[ti[sel], j1] * w
-        m_std[sel]  = std[ti[sel], j0] * (1 - w) + std[ti[sel], j1] * w
+    # interpolate model mean/std in depth to each obs depth (few unique depths), at the obs's
+    # station for a spatial model
+    m_mean = np.full(len(o_d), np.nan)
+    m_std  = np.full(len(o_d), np.nan)
+    for s in np.unique(o_s):
+        if model.spatial:
+            cols, col_depths = station_columns(depths, s)
+            if not cols:
+                continue
+        for d in np.unique(o_d[o_s == s]):
+            sel = (o_s == s) & (o_d == d)
+            if model.spatial:
+                if not col_depths[0] <= d <= col_depths[-1]:
+                    continue
+                k0, k1, w = _depth_interp(col_depths, d)
+                j0, j1 = cols[k0], cols[k1]
+            else:
+                j0, j1, w = _depth_interp(depths, model.obs_to_sim_col(d))   # obs depth -> model coord
+            m_mean[sel] = mean[ti[sel], j0] * (1 - w) + mean[ti[sel], j1] * w
+            m_std[sel]  = std[ti[sel], j0] * (1 - w) + std[ti[sel], j1] * w
 
-    err = m_mean - o_v
+    ok = ~np.isnan(m_mean)
+    if not ok.any():
+        return None
+    err, m_std, o_d, o_s = m_mean[ok] - o_v[ok], m_std[ok], o_d[ok], o_s[ok]
     overall  = _agg(err, m_std)
-    by_depth = {f"{d:g}": _agg(err[o_d == d], m_std[o_d == d]) for d in np.unique(o_d)}
+    by_depth = {f"{s}@{d:g}" if model.spatial else f"{d:g}":
+                _agg(err[(o_s == s) & (o_d == d)], m_std[(o_s == s) & (o_d == d)])
+                for s in np.unique(o_s) for d in np.unique(o_d[o_s == s])}
     return overall, by_depth
 
 
@@ -115,7 +137,7 @@ def report_summary(engine, label, member_files, lake, obs_csv, out_dir, model):
     os.makedirs(out_dir, exist_ok=True)
     base = os.path.join(out_dir, f"{lake}_{engine}_{label}")
     times, depths, mean, std = _load_members(member_files, model)
-    _write_csv(times, depths, mean, std, base + ".csv")
+    _write_csv(times, depths, mean, std, base + ".csv", model.spatial)
 
     overall = None
     scored  = _score(times, depths, mean, std, obs_csv, model) if obs_csv and os.path.isfile(obs_csv) else None
