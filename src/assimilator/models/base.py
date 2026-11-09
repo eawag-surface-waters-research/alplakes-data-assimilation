@@ -24,6 +24,7 @@ from abc import ABC, abstractmethod
 
 class ForwardModel(ABC):
     name = None
+    spatial = False   # True: observations carry a station (a 3D model); False: one 1D column
 
     @abstractmethod
     def run_config(self):

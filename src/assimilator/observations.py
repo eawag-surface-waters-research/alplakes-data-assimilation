@@ -1,7 +1,8 @@
 """Observations: the series a run assimilates, and how a raw record becomes that series.
 
 Loading (used by the engines): a (time, depth, value) CSV binned to the hour, and the
-assimilation windows its observation times define.
+assimilation windows its observation times define. An optional `station` column places each
+reading at a station of a 3D model; a 1D model's observations have none.
 
 Preprocessing (used by the host before a run), each step a pure DataFrame transform that selects
 or averages rows and never invents one:
@@ -28,17 +29,38 @@ from .report import display_path
 logger = logging.getLogger(__name__)
 
 
+STATION = "station"
+
+
+def has_stations(obs):
+    return STATION in obs.columns
+
+
 def bin_hourly(obs):
-    """One mean value per (depth, hour), the hour centred on its label: [HH-30min, HH+30min)."""
+    """One mean value per ([station,] depth, hour), the hour centred on its label: [HH-30min, HH+30min)."""
     obs = obs.copy()
     # ISO8601: the CSVs mix whole and fractional seconds, which a format inferred from row 0 rejects.
     obs["time"] = pd.to_datetime(obs["time"], utc=True, format="ISO8601")
     obs["time"] = (obs["time"] + pd.Timedelta(minutes=30)).dt.floor("1h")
-    return obs.groupby(["depth", "time"])["value"].mean().reset_index()
+    keys = ([STATION] if has_stations(obs) else []) + ["depth", "time"]
+    return obs.groupby(keys)["value"].mean().reset_index()
 
 
 def load_obs(obs_path):
-    return bin_hourly(pd.read_csv(obs_path))
+    obs = pd.read_csv(obs_path, dtype={STATION: str})
+    return bin_hourly(obs)
+
+
+def check_obs_locations(obs, model, obs_path=None):
+    """A model with stations (model.spatial) needs a station on every reading; a 1D model none."""
+    where = f" ({display_path(obs_path)})" if obs_path else ""
+    if getattr(model, "spatial", False):
+        if not has_stations(obs) or obs[STATION].isna().any():
+            raise ValueError(f"model '{model.name}' needs a '{STATION}' column on every "
+                             f"observation{where}")
+    elif has_stations(obs):
+        raise ValueError(f"model '{model.name}' is 1D: its observations have no '{STATION}' "
+                         f"column{where}")
 
 
 def filter_obs_to_model_depths(obs_df, model_depths):
@@ -60,7 +82,8 @@ def log_obs_summary(obs, obs_path):
         logger.warning(f"Obs: no observations after filtering <- {display_path(obs_path)}")
         return
     depths = sorted(obs["depth"].unique())
-    logger.info(f"Obs: {len(obs)} readings, {len(depths)} depths {[f'{d:g}' for d in depths]}, "
+    stations = f"{obs[STATION].nunique()} stations, " if has_stations(obs) else ""
+    logger.info(f"Obs: {len(obs)} readings, {stations}{len(depths)} depths {[f'{d:g}' for d in depths]}, "
                 f"{obs['time'].min().date()}..{obs['time'].max().date()} <- {display_path(obs_path)}")
 
 
@@ -305,7 +328,11 @@ def preprocess(raw, cfg, since=None):
     With `since` (a tz-aware timestamp at a day boundary), only rows at or after `since` are
     returned, computed from `raw` rows at or after since - lookback(cfg): identical to the
     corresponding rows of a full reprocess, so a host can append each day's tail to a stored
-    series. In that mode missing depth-grid targets warn instead of raising."""
+    series. In that mode missing depth-grid targets warn instead of raising. One profile only:
+    preprocess each station on its own."""
+    if has_stations(raw) and raw[STATION].nunique(dropna=False) > 1:
+        raise ValueError("preprocess takes one station at a time; split the record by 'station' "
+                         "and add the column back afterwards")
     obs = raw[["time", "depth", "value"]].copy()
     obs["time"] = pd.to_datetime(obs["time"], utc=True, format="ISO8601")
     obs = obs.dropna(subset=["time", "depth", "value"])

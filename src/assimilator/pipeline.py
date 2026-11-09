@@ -14,7 +14,7 @@ import pandas as pd
 
 from .config import build_config
 from .models import get_model
-from .observations import load_obs
+from .observations import load_obs, check_obs_locations
 from .perturbate import perturbate, load_perturbations
 from .report import display_path
 
@@ -54,7 +54,9 @@ def run(cfg, force_copy=False, skip_oda=False, max_cycles=None):
         model.copy_model_inputs(cfg)
     output_grid = None
     if os.path.isfile(cfg["obs_file"]):
-        obs_depths = sorted(load_obs(cfg["obs_file"])["depth"].unique())
+        obs = load_obs(cfg["obs_file"])
+        check_obs_locations(obs, model, cfg["obs_file"])
+        obs_depths = sorted(obs["depth"].unique())
         n, output_grid = model.set_output_depths(inputs, base, n_members, obs_depths)
         if n:
             logger.info(f"[2/4] member output depths <- model + {len(obs_depths)} observation depths "
