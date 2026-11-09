@@ -20,6 +20,7 @@ Wstres =  6.3e-04 0 7.23e-03 100 7.23e-03 100
 Filwu  = #WindU.amu#
 Filwv  = #WindV.amv#
 Flmap  = 0.0 1440 1000.0
+Flrst  = 30
 Flhis  = 0.0 30 1000.0
 """
 
@@ -117,7 +118,7 @@ def test_delft3d_openda_files(tmp_path):
     mdf = (tmpl / "Run.mdf").read_text()
     t0, t1 = 279 * 1440, 280 * 1440                      # 2024-10-06 and -07 after 2024-01-01
     assert f"Tstart = {t0:.7e}" in mdf and f"Tstop  = {t1:.7e}" in mdf
-    assert f"Flmap  = {t0:.7e} 360 {t1:.7e}" in mdf and f"Flhis  = {t0:.7e} 30 {t1:.7e}" in mdf
+    assert f"Flmap  = {t0:.7e} 360 {t1:.7e}" in mdf and "Flrst  = 360" in mdf and f"Flhis  = {t0:.7e} 30 {t1:.7e}" in mdf
     assert "Wstres" not in mdf and "\r" not in mdf
     assert (tmpl / "wstres.line").read_text().startswith("Wstres")
     assert (tmpl / "stations.obs").read_text().split() == ["North", "2", "3", "South", "7", "5"]

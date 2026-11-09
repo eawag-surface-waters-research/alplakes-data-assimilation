@@ -12,6 +12,7 @@ engine side of this contract is assimilator/models/delft3d/openda.py.
 
 Usage: run_delft3d.py <runid>
 """
+import glob
 import json
 import logging
 import os
@@ -87,6 +88,10 @@ def main():
     # OpenDA overwrites the restart with the analysis: a read-only one (kept by the dir clone) fails.
     if os.path.isfile(RESTART_IN):
         os.chmod(RESTART_IN, os.stat(RESTART_IN).st_mode | 0o200)
+    # The previous window's dated restarts (11 MB each for Lugano): OpenDA has already copied the
+    # one it needs over tri-rst.restart-in.
+    for old in glob.glob(f"tri-rst.{sys.argv[1]}.*"):
+        os.remove(old)
 
     strip_wstres(mdf)                           # a clean mdf, also after a crashed run
     if not inject_wstres(mdf):

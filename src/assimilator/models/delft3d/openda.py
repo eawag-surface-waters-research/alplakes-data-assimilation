@@ -9,7 +9,8 @@ back into tri-rst.restart-in, the restart the next window starts from. The wrapp
     stochObserver/<station>_<depth>m.noo, noosObservations.xml    the observations (NOOS)
     stochModel/delft3dModel.gen.xml, delft3dStochModel.gen.xml    exchange items, state, predictors
     stochModel/noiseModelConfig.gen.xml                           the wind noise (the config's perturbations)
-    template/<runid>.mdf     the run's Tstart/Tstop, map output at every analysis time, no Wstres
+    template/<runid>.mdf     the run's Tstart/Tstop, map and restart output at the analysis times,
+                             no Wstres
     template/wstres.line     the mdf's Wstres line, put back by the wrapper for the model run only:
                              OpenDA's mdf writer corrupts it
     template/<Filsta>        the station table's stations, so the history file has them all
@@ -306,8 +307,11 @@ class Delft3DOpenDA(OpenDABinding):
             return (t - itdate).total_seconds() / 60.0
         t0, t1 = minutes(start), minutes(end)
         his_step = float((mdf_value(text, "Flhis") or "0 30").split()[1])
+        # OpenDA takes a window's end state from the map file and copies the restart Delft3D wrote
+        # at that time over tri-rst.restart-in: both are needed at every analysis time, no more.
         for key, value in (("Tstart", f"{t0:.7e}"), ("Tstop", f"{t1:.7e}"),
                            ("Flmap", f"{t0:.7e} {plan['map_step_min']} {t1:.7e}"),
+                           ("Flrst", f"{plan['map_step_min']}"),
                            ("Flhis", f"{t0:.7e} {his_step:g} {t1:.7e}")):
             text = _set_mdf(text, key, value)
         lines = text.split("\n")
