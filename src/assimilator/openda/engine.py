@@ -9,11 +9,10 @@ from ..config import resolve_max_workers, utc
 from ..containers import start_persistent_container, stop_persistent_container
 from ..observations import load_obs
 from ..report import log_run_header, log_run_footer
-from ..sigma import sigma_obs_spec, should_season_split, sigma_obs_for_series
 from ..summarize import report_summary
 from . import restart as restart_chain
 from .adapter import adapt, openda_binding
-from .config import render, series_specs, results_filename
+from .config import render, results_filename
 from .launch import openda_environment, run_oda
 
 logger = logging.getLogger(__name__)
@@ -57,6 +56,15 @@ def run_openda_chain(cfg, model, params, skip_oda=False, max_cycles=None):
     return cycles[-1][1]
 
 
+def prepare_openda_files(cfg, binding, max_threads=None, restart=None, seed=None):
+    """The run's observations and OpenDA configuration in cfg["openda_dir"].
+    Returns (the .oda file, the binding's observation plan)."""
+    plan = binding.prepare_observations(cfg, cfg["openda_dir"])
+    oda_file = render(cfg["openda_dir"], binding, cfg["algorithm"], cfg["n_members"], plan,
+                      cfg["start_date"], cfg["end_date"], max_threads=max_threads, restart=restart, seed=seed)
+    return oda_file, plan
+
+
 def run_openda(cfg, model, skip_oda=False):
     """One OpenDA run over cfg's window: prepare the working dir, render the configuration, run
     OpenDA and write the summary. With "openda_restart" it is the restart chain's next run.
@@ -72,21 +80,15 @@ def run_openda(cfg, model, skip_oda=False):
         restart_in  = restart_chain.select_restart(restart_dir, cfg["start_date"], identity)
         seed        = restart_chain.cycle_seed(cfg.get("rng_seed", 42), cfg["end_date"])
 
-    season_split = should_season_split(cfg)
-    obs_depths, n_analysis, series_keys = adapt(cfg, binding, season_split, restart_in)
-    obs_std = sigma_obs_for_series(series_keys, cfg) if season_split else sigma_obs_spec(cfg)
-    if len(series_specs(obs_depths, obs_std)) != len(series_keys):
-        raise ValueError(f"observation series mismatch: {len(series_specs(obs_depths, obs_std))} "
-                         f"declared, {len(series_keys)} written; OpenDA would die opening the missing one")
-
+    adapt(cfg, binding, restart_in)
     container = os.path.basename(openda_dir)
     run_in = binding.container(model.run_config())
     with open(os.path.join(openda_dir, "stochModel", "template", "model.json"), "w") as f:
         json.dump({"image": run_in["image"], "container": container,
                    "mount_base": run_in["mount_base"], "binary": run_in["binary"]}, f)
-    oda_file = render(openda_dir, binding, cfg["algorithm"], n_members, obs_depths,
-                      cfg["start_date"], cfg["end_date"], obs_std=obs_std,
-                      max_threads=resolve_max_workers(cfg, n_members + 1), restart=restart_in, seed=seed)
+    oda_file, plan = prepare_openda_files(cfg, binding, max_threads=resolve_max_workers(cfg, n_members + 1),
+                                          restart=restart_in, seed=seed)
+    n_analysis = plan["n_times"]
     oda_exe, env = openda_environment(cfg)
     if skip_oda:
         logger.info(f"skip_oda: run it with: cd {openda_dir} && {oda_exe} {oda_file}")

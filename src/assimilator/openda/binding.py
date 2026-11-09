@@ -1,22 +1,19 @@
 """A model as an OpenDA black box: what the OpenDA engine needs to know about a model.
 
-The engine (adapter.py, config.py, engine.py, launch.py, restart.py) holds no model knowledge. It runs any model whose
-wrapper keeps this contract, in each OpenDA work dir:
+The engine (adapter.py, config.py, engine.py, launch.py, restart.py) holds no model knowledge. It
+writes run.oda, the thread pool and the filter; the binding writes the model's and the observer's
+files (prepare_observations, render_model). The wrapper, in each OpenDA work dir:
 
-    time_control.yaml      [start, dt, end] in model days, written by OpenDA before each window
-    <state_file>           the analysed state vector, one value per line, read and written back
-    obs_depths.json        (template) the observation depths predictors are needed at
-    T_<depth>m.csv         the wrapper's predictors: the model at each depth at the window end
     forcings/<forcing_name(i)>   (openda dir) member i's perturbed forcing, which the wrapper injects
 
 logs "Model finished (exit <code>)" after each model run (the engine counts them per analysis),
 and, in a restart chain, stops when the template carries RESTART_MARKER but its state was not
 restored. Everything else -- file names and layout, the time axis, how the template gets its
-starting state, the forcing, the outputs, the container -- belongs to the binding.
+starting state, the forcing, the observations, the outputs, the container -- belongs to the binding.
 
-One binding per model, returned by ForwardModel.openda_binding(); the Simstrat one is
-models/simstrat/openda.py. Adding a model to OpenDA = a wrapper script + wrapper XML keeping the
-contract above, and a binding.
+One binding per model, returned by ForwardModel.openda_binding(). A 1D model with one observation
+series per depth subclasses depth_series.DepthSeriesBinding (Simstrat: models/simstrat/openda.py).
+Adding a model to OpenDA = a wrapper script + wrapper XML, and a binding.
 """
 from abc import ABC, abstractmethod
 
@@ -35,6 +32,18 @@ class OpenDABinding(ABC):
     forcing_file   = None   # the control forcing in the model inputs
     shared_inputs  = ()     # long read-only inputs a restart chain keeps once in <openda_dir>/shared
     time_axis      = None   # how the time axis is described in the generated files
+    observer_class  = None  # run.oda's stochObserver class
+    observer_config = None  # its config file, under stochObserver/
+
+    @abstractmethod
+    def prepare_observations(self, cfg, openda_dir):
+        """Write the run's observations under stochObserver/. Returns the plan render_model takes:
+        a dict with at least "n_times" (the number of analysis times)."""
+
+    @abstractmethod
+    def render_model(self, openda_dir, plan, run):
+        """Write the model's and the observer's OpenDA files for `plan`. `run`: filter, start_date,
+        end_date, start_day, end_day (formatted model days), save_member_state, instance_dir."""
 
     @abstractmethod
     def wrapper_files(self):

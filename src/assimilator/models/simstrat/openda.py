@@ -1,4 +1,5 @@
-"""Simstrat as an OpenDA black box (see assimilator/openda/binding.py for the contract).
+"""Simstrat as an OpenDA black box with one observation series per depth (see
+assimilator/openda/depth_series.py for the contract).
 
 The wrapper is static/openda/simstrat_wrapper_enkf.py with static/openda/simstratWrapperEnKF.xml.
 Each OpenDA work dir is a clone of the template: the model inputs, Settings.par, the warm start as
@@ -11,7 +12,7 @@ import glob
 import shutil
 from datetime import date, datetime, timezone
 
-from ...openda.binding import OpenDABinding
+from ...openda.depth_series import DepthSeriesBinding
 from .model import SIMSTRAT_REF_YEAR, read_z_out
 from .snapshot import read_snapshot
 
@@ -22,7 +23,7 @@ STATIC_OPENDA = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.
 PAR_SHARED = {"Inflow": "Qin.dat", "Inflow temperature": "Tin.dat", "Inflow salinity": "Sin.dat"}
 
 
-class SimstratOpenDA(OpenDABinding):
+class SimstratOpenDA(DepthSeriesBinding):
     name           = "simstrat"
     config_file    = "Settings.par"
     state_file     = "temperature_state.txt"

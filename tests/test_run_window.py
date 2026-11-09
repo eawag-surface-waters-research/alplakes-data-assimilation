@@ -8,7 +8,7 @@ import pandas as pd
 import assimilator
 from assimilator.observations import load_obs, obs_window_boundaries
 from assimilator.models import MODELS, get_model
-from assimilator.openda.adapter import build_observations
+from assimilator.openda.depth_series import build_observations
 from assimilator.openda.config import render, format_day
 from toy_model import ToyModel
 
@@ -68,7 +68,7 @@ def test_openda_season_split_partitions_the_observations(tmp_path):
 
 
 def test_openda_runs_to_end_date_not_the_day_after(tmp_path):
-    render(str(tmp_path), SIMSTRAT, "EnKF", 4, [1.0], START, END, obs_std=0.5)
+    render(str(tmp_path), SIMSTRAT, "EnKF", 4, {"depths": [1.0], "obs_std": 0.5}, START, END)
     line = (tmp_path / "stochModel" / "template" / "time_control.yaml").read_text().splitlines()[-1]
     assert line.startswith(f"time: [{format_day(simstrat_time(START))}, 1.0, {format_day(simstrat_time(END))}]")
     assert simstrat_time(END) - simstrat_time(START) == 6.0

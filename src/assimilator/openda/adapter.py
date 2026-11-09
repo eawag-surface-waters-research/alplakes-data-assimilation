@@ -4,19 +4,15 @@ forcing, starting state and observations the native engines use:
     <model inputs>/*                 -> stochModel/template/   (the model's template)
     <ensemble_base>/ensemble<i>/     -> forcings/              (member i's perturbed forcing)
     the warm start                   -> stochModel/template/   (starting state and state file)
-    the run's obs_file               -> stochObserver/T_<depth>m[_<season>]_real.csv
 
-Everything model-specific comes from the model's OpenDA binding (binding.py).
+The observations are the binding's (binding.prepare_observations). Everything model-specific comes
+from the model's OpenDA binding (binding.py).
 """
 import os
 import shutil
 import logging
 
-from ..config import utc
-from ..observations import load_obs
 from ..report import display_path
-from ..sigma import SEASONS, season_of
-from .config import format_day
 
 logger = logging.getLogger(__name__)
 
@@ -76,54 +72,10 @@ def _sync_shared(model_inputs, shared_dir, names):
     return copied
 
 
-def build_observations(cfg, openda_dir, model_inputs, binding, season_split=False):
-    """Write stochObserver/T_<depth>m[_<season>]_real.csv: every observation in (start_date,
-    end_date] at its own hour, binned as the native engines do, its time in model days. Depths
-    with data on fewer than cfg["obs_min_days"] days, or that the model does not output, are left
-    out. Returns (depths, number of observation times, [(depth, season or None)] written)."""
-    stoch_dir = os.path.join(openda_dir, "stochObserver")
-    if not os.path.isfile(cfg["obs_file"]):
-        raise FileNotFoundError(f"observation source not found: {cfg['obs_file']} (set 'obs_file')")
-    obs = load_obs(cfg["obs_file"]).dropna(subset=["value"])
-    obs = obs[(obs["time"] > utc(cfg["start_date"])) & (obs["time"] <= utc(cfg["end_date"]))]
-
-    days   = obs.groupby("depth")["time"].agg(lambda t: t.dt.floor("D").nunique())
-    depths = sorted(float(d) for d, n in days.items() if n >= cfg.get("obs_min_days", 1))
-    model_depths = binding.output_depths(model_inputs)
-    if model_depths:
-        matched = [d for d in depths if any(abs(d - m) <= 1e-6 for m in model_depths)]
-        if len(matched) < len(depths):
-            logger.warning(f"[adapter] dropping obs depths with no matching model output depth: "
-                           f"{[f'{d:g}' for d in depths if d not in matched]} m")
-        depths = matched
-    obs = obs[obs["depth"].isin(depths)]
-    logger.info(f"[adapter] observations: {display_path(cfg['obs_file'])} -> stochObserver/  "
-                f"({len(depths)} depths {[f'{d:g}' for d in depths]}, {obs['time'].nunique()} observation "
-                f"times{', season-split' if season_split else ''})")
-
-    # One file per series as config.series_specs declares them: OpenDA dies on a declared series
-    # with no file.
-    os.makedirs(stoch_dir, exist_ok=True)
-    series_keys = []
-    for depth in depths:
-        rows = obs[obs["depth"] == depth].sort_values("time")
-        season = rows["time"].dt.month.map(season_of) if season_split else None
-        for s in (SEASONS if season_split else [None]):
-            part = rows[season == s] if season_split else rows
-            if part.empty:
-                continue
-            with open(os.path.join(stoch_dir, f"T_{depth:g}m{f'_{s}' if s else ''}_real.csv"), "w") as f:
-                f.write("time,value\n")
-                for t, v in zip(part["time"], part["value"]):
-                    f.write(f"{format_day(binding.model_time(t))},{v:.6f}\n")
-            series_keys.append((depth, s))
-    return depths, int(obs["time"].nunique()), series_keys
-
-
-def adapt(cfg, binding, season_split=False, restart_in=None):
-    """Prepare cfg["openda_dir"] for one OpenDA run. `restart_in` is None for a plain run, "" for a
-    restart chain's cold start, or the restart file the chain continues from. Returns
-    build_observations' result."""
+def adapt(cfg, binding, restart_in=None):
+    """Prepare cfg["openda_dir"]'s model side for one OpenDA run: wrapper, template, forcings and
+    starting state. `restart_in` is None for a plain run, "" for a restart chain's cold start, or
+    the restart file the chain continues from."""
     openda_dir    = cfg["openda_dir"]
     model_inputs  = cfg["model_inputs_path"]
     template_dir  = os.path.join(openda_dir, "stochModel", "template")
@@ -174,5 +126,3 @@ def adapt(cfg, binding, season_split=False, restart_in=None):
             logger.warning(f"[adapter] no warm start in {display_path(model_inputs)}")
         else:
             logger.info(f"[adapter] warm start {os.path.basename(seeded[0])} ({seeded[1]} state values)")
-
-    return build_observations(cfg, openda_dir, model_inputs, binding, season_split)
