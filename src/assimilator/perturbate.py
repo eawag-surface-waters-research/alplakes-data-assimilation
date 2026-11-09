@@ -90,10 +90,11 @@ def validate_perturbations(params, source="perturbations"):
     return params
 
 
-def load_perturbations(cfg):
-    """The run's calibration: cfg["perturbations"], else the JSON at cfg["perturbations_file"]."""
+def read_perturbations(cfg):
+    """(the run's perturbation block as given, where it came from): cfg["perturbations"], else the
+    JSON at cfg["perturbations_file"]. Not validated: its contents depend on who applies it."""
     if cfg.get("perturbations") is not None:
-        return validate_perturbations(cfg["perturbations"], "config 'perturbations'")
+        return cfg["perturbations"], "config 'perturbations'"
     json_path = cfg.get("perturbations_file")
     if not json_path:
         raise ValueError("no forcing perturbation calibration: set 'perturbations' (a dict) or "
@@ -102,7 +103,12 @@ def load_perturbations(cfg):
         raise FileNotFoundError(f"{json_path} not found — fit the AR(1) calibration first "
                                 f"(assimilator.fitting.perturbation)")
     with open(json_path, encoding="utf-8") as f:
-        return validate_perturbations(json.load(f), json_path)
+        return json.load(f), json_path
+
+
+def load_perturbations(cfg):
+    """The run's AR(1) forcing calibration (read_perturbations), validated."""
+    return validate_perturbations(*read_perturbations(cfg))
 
 
 def perturbate(cfg, model, params=None):

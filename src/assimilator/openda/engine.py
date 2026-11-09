@@ -31,7 +31,8 @@ def _member_files(openda_dir, n_members, model, results_dir="Results"):
 def run_openda_chain(cfg, model, params, skip_oda=False, max_cycles=None):
     """Advance the restart chain to cfg["end_date"] and return where it then ends: from the
     chain's end (start_date for an empty chain), as one OpenDA run, or runs of at most
-    cycle_max_days for a catch-up, each with its own forcing perturbation."""
+    cycle_max_days for a catch-up, each with its own forcing perturbation (none with params None:
+    OpenDA makes the noise)."""
     from ..perturbate import perturbate
     restart_dir = restart_chain.chain_dir(cfg, cfg["openda_dir"])
     start, end  = utc(cfg["start_date"]), utc(cfg["end_date"])
@@ -49,7 +50,8 @@ def run_openda_chain(cfg, model, params, skip_oda=False, max_cycles=None):
     for i, (s, e) in enumerate(cycles, 1):
         logger.info(f"=== OpenDA run {i}/{len(cycles)} of the restart chain: {s} -> {e} ===")
         run_cfg = {**cfg, "start_date": s, "end_date": e}
-        perturbate(run_cfg, model, params)
+        if params is not None:          # None: OpenDA makes the noise (binding.noise_in_openda)
+            perturbate(run_cfg, model, params)
         run_openda(run_cfg, model, skip_oda)
         if skip_oda:
             return s
@@ -59,9 +61,12 @@ def run_openda_chain(cfg, model, params, skip_oda=False, max_cycles=None):
 def prepare_openda_files(cfg, binding, max_threads=None, restart=None, seed=None):
     """The run's observations and OpenDA configuration in cfg["openda_dir"].
     Returns (the .oda file, the binding's observation plan)."""
+    from ..perturbate import read_perturbations
     plan = binding.prepare_observations(cfg, cfg["openda_dir"])
+    noise = read_perturbations(cfg)[0] if binding.noise_in_openda else None
     oda_file = render(cfg["openda_dir"], binding, cfg["algorithm"], cfg["n_members"], plan,
-                      cfg["start_date"], cfg["end_date"], max_threads=max_threads, restart=restart, seed=seed)
+                      cfg["start_date"], cfg["end_date"], max_threads=max_threads, restart=restart,
+                      seed=seed, perturbations=noise)
     return oda_file, plan
 
 

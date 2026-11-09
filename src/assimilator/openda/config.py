@@ -115,12 +115,12 @@ def write(path, text):
 
 
 def render(openda_dir, binding, filter_type, n_members, plan, start_date, end_date,
-           results_subdir="Results", max_threads=None, restart=None, seed=None):
+           results_subdir="Results", max_threads=None, restart=None, seed=None, perturbations=None):
     """Write the OpenDA configuration of one run over (start_date, end_date] into `openda_dir` and
     return the .oda file to run. `plan` is binding.prepare_observations' result. `max_threads` caps
     the model instances run at once (default: all n_members + 1). `restart` is None for a plain run,
     "" for a restart chain's cold start, or the restart file to continue from; `seed` is the run's
-    random seed (restart chain)."""
+    random seed (restart chain). `perturbations`: the noise OpenDA makes (binding.noise_in_openda)."""
     if filter_type not in FILTERS:
         raise ValueError(f"unknown filter '{filter_type}'; choose from {sorted(FILTERS)}")
     spec  = FILTERS[filter_type]
@@ -134,7 +134,8 @@ def render(openda_dir, binding, filter_type, n_members, plan, start_date, end_da
         "filter": filter_type, "start_date": start_date, "end_date": end_date,
         "start_day": format_day(binding.model_time(start_date)),
         "end_day": format_day(binding.model_time(end_date)),
-        "save_member_state": save_member_state, "instance_dir": instance_dir})
+        "save_member_state": save_member_state, "instance_dir": instance_dir,
+        "perturbations": perturbations})
 
     algo_file = f"{filter_type}.gen.xml"
     # Relative to openda_dir: OpenDA prepends that folder even to an absolute path.

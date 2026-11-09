@@ -62,15 +62,19 @@ def run(cfg, force_copy=False, skip_oda=False, max_cycles=None):
             logger.info(f"[2/4] member output depths <- model + {len(obs_depths)} observation depths "
                         f"({n} files updated)")
 
-    params = load_perturbations(cfg)
+    noise_in_openda = cfg["engine"] == "openda" and _noise_in_openda(model)
+    params = None if noise_in_openda else load_perturbations(cfg)
     analysis_time = cfg["end_date"]
     if cfg["engine"] == "openda" and cfg.get("openda_restart"):
         from .openda.engine import run_openda_chain
         analysis_time = run_openda_chain(cfg, model, params, skip_oda=skip_oda, max_cycles=max_cycles)
         mean_path = model.mean_traj_path(cfg["openda_dir"], cfg["algorithm"])
     else:
-        logger.info(f"[3/4] perturbate forcing in ensemble1..{n_members}")
-        perturbate(cfg, model, params)
+        if noise_in_openda:
+            logger.info("[3/4] forcing noise is made by OpenDA during the run")
+        else:
+            logger.info(f"[3/4] perturbate forcing in ensemble1..{n_members}")
+            perturbate(cfg, model, params)
         logger.info(f"[4/4] {cfg['engine']} {cfg['algorithm']}")
         if cfg["engine"] == "python":
             from .algorithms import run_native
@@ -84,6 +88,11 @@ def run(cfg, force_copy=False, skip_oda=False, max_cycles=None):
     logger.info("=== pipeline complete ===")
     return {"ensemble_base": base, "mean_trajectory": mean_path, "output_grid": output_grid,
             "analysis_time": analysis_time, "cfg": cfg}
+
+
+def _noise_in_openda(model):
+    binding = model.openda_binding()
+    return binding is not None and binding.noise_in_openda
 
 
 def analysis_mean_state(cfg, out_path):

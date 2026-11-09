@@ -104,7 +104,7 @@ def adapt(cfg, binding, restart_in=None):
                                           binding.model_time(cfg["end_date"]))
         logger.info(f"[adapter] {n} shared input file(s) updated, {binding.forcing_file} cut to {kept}/{total} rows")
 
-    for i in range(cfg["n_members"] + 1):
+    for i in range(0 if binding.noise_in_openda else cfg["n_members"] + 1):
         src = binding.member_forcing(cfg["ensemble_base"], i)
         if not os.path.isfile(src):
             raise FileNotFoundError(f"{src} missing — run the copy and perturbation steps first")

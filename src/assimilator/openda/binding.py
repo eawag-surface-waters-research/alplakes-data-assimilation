@@ -34,6 +34,10 @@ class OpenDABinding(ABC):
     time_axis      = None   # how the time axis is described in the generated files
     observer_class  = None  # run.oda's stochObserver class
     observer_config = None  # its config file, under stochObserver/
+    # True: the forcing noise is made by OpenDA during the run. render_model writes its noise model
+    # from run["perturbations"] (the config's block, contents defined by the binding); the members'
+    # forcing is not perturbed and no member forcing is copied.
+    noise_in_openda = False
 
     @abstractmethod
     def prepare_observations(self, cfg, openda_dir):
@@ -43,7 +47,8 @@ class OpenDABinding(ABC):
     @abstractmethod
     def render_model(self, openda_dir, plan, run):
         """Write the model's and the observer's OpenDA files for `plan`. `run`: filter, start_date,
-        end_date, start_day, end_day (formatted model days), save_member_state, instance_dir."""
+        end_date, start_day, end_day (formatted model days), save_member_state, instance_dir,
+        perturbations (the config's block with noise_in_openda, else None)."""
 
     @abstractmethod
     def wrapper_files(self):
