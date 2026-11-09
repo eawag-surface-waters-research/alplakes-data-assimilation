@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""OpenDA black-box wrapper for Delft3D-FLOW: runs one member over one window.
+
+OpenDA runs it in the member's work dir once per window, after writing the window's Tstart/Tstop,
+the member's noisy wind and the analysed restart; it reads the predictors and the state back from
+the model's output itself (D3DWrapper.xml). This script only runs Delft3D, inside the engine's
+persistent container (template/model.json), with the mdf's wind drag put back for the run:
+OpenDA's mdf writer corrupts a Wstres line, so the binding keeps it in wstres.line and the mdf
+OpenDA sees never has one. The engine side of this contract is
+assimilator/models/delft3d/openda.py.
+
+Usage: run_delft3d.py <runid>
+"""
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+
+# This file lives at <openda_dir>/stochModel/bin/.
+OPENDA_DIR  = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+WSTRES_FILE = "wstres.line"
+RESTART_IN  = "tri-rst.restart-in"
+
+logger = logging.getLogger(__name__)
+
+
+def _read(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read().replace("\r\n", "\n").split("\n")
+
+
+def _write(path, lines):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:      # LF: OpenDA's mdf reader breaks on CRLF
+        f.write("\n".join(lines))
+
+
+def strip_wstres(mdf):
+    _write(mdf, [ln for ln in _read(mdf) if not ln.lstrip().lower().startswith("wstres")])
+
+
+def inject_wstres(mdf):
+    """Put the wstres.line back before the wind files (Filwu), else at the end. False if there is none."""
+    wstres = [ln for ln in _read(WSTRES_FILE) if ln.strip()] if os.path.isfile(WSTRES_FILE) else []
+    if not wstres:
+        return False
+    lines = _read(mdf)
+    at = next((i for i, ln in enumerate(lines) if ln.lstrip().lower().startswith("filwu")), len(lines))
+    _write(mdf, lines[:at] + wstres + lines[at:])
+    return True
+
+
+def run_delft3d():
+    """Run Delft3D in this work dir, as the invoking user: OpenDA copies the model's restart output
+    over tri-rst.restart-in keeping its permissions, and a root-owned one cannot be reopened."""
+    with open(os.path.join(OPENDA_DIR, "stochModel", "template", "model.json")) as f:
+        container = json.load(f)
+    rel = os.path.relpath(os.getcwd(), OPENDA_DIR).replace("\\", "/")
+    cmd = ["docker", "exec", "-w", f"{container['mount_base']}/{rel}"]
+    if hasattr(os, "getuid"):
+        cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
+    cmd += [container["container"], container["binary"]]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    logger.debug("stdout: %s", result.stdout)
+    if result.returncode != 0:
+        logger.error("Delft3D stderr: %s", result.stderr)
+    return result.returncode
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: run_delft3d.py <runid>")
+    mdf = f"{sys.argv[1]}.mdf"
+    logging.basicConfig(filename="delft3d_wrapper.log", filemode="a",
+                        format="%(asctime)s %(levelname)s %(message)s", level=logging.DEBUG)
+    console = logging.StreamHandler()
+    console.setLevel(logging.INFO)
+    console.setFormatter(logging.Formatter("%(levelname)-8s %(message)s"))
+    logging.getLogger().addHandler(console)
+    t0 = time.perf_counter()
+
+    # OpenDA overwrites the restart with the analysis: a read-only one (kept by the dir clone) fails.
+    if os.path.isfile(RESTART_IN):
+        os.chmod(RESTART_IN, os.stat(RESTART_IN).st_mode | 0o200)
+
+    strip_wstres(mdf)                           # a clean mdf, also after a crashed run
+    if not inject_wstres(mdf):
+        logger.warning("no %s: Delft3D runs with its default wind drag", WSTRES_FILE)
+    try:
+        code = run_delft3d()
+    finally:
+        strip_wstres(mdf)                       # the mdf OpenDA reads back never has Wstres
+    logger.info("Model finished (exit %d)", code)   # counted by the engine
+    logger.info("[TIMING] %s | %.1f s", os.path.basename(os.getcwd()), time.perf_counter() - t0)
+    if code != 0:
+        sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

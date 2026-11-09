@@ -37,6 +37,8 @@ def run(cfg, force_copy=False, skip_oda=False, max_cycles=None):
     """
     cfg   = build_config(cfg)
     model = get_model(cfg["model"])
+    if cfg["engine"] == "python" and not model.native:
+        raise ValueError(f"model '{cfg['model']}' runs only with engine 'openda'")
     base, inputs, n_members = cfg["ensemble_base"], cfg["model_inputs_path"], cfg["n_members"]
     logger.info(f"=== DA pipeline - lake={cfg['lake']}  base={display_path(base)}"
                 f"  model={cfg['model']}  engine={cfg['engine']} ===")

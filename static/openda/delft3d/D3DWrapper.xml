@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<blackBoxWrapperConfig xmlns="http://www.openda.org"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://www.openda.org http://schemas.openda.org/blackBoxWrapperConfig.xsd">
+
+	<!-- Delft3D-FLOW as an OpenDA black box: the binding is src/assimilator/models/delft3d/openda.py.
+	     NB: no double dash inside XML comments, Castor rejects the whole file. -->
+
+	<aliasDefinitions defaultKeyPrefix="%" defaultKeySuffix="%">
+		<alias key="binDir" />
+		<alias key="templateDir" />
+		<alias key="instanceDir" />
+		<alias key="runid" />
+	</aliasDefinitions>
+
+	<run>
+		<initializeActionsUsingDirClone
+			instanceDir="%instanceDir%%instanceNumber%" templateDir="%templateDir%" />
+
+		<computeActions>
+			<action linuxExe="%binDir%/run_delft3d.py" workingDirectory="%instanceDir%">
+				<arg>%runid%</arg>
+			</action>
+		</computeActions>
+
+		<additionalComputeActions></additionalComputeActions>
+		<finalizeActions></finalizeActions>
+	</run>
+
+	<inputOutput>
+		<!-- The model definition: OpenDA writes each window's Tstart/Tstop -->
+		<dataObject className="org.openda.model_delft3d.D3dMdFileDataObject">
+			<file>%runid%.mdf</file>
+			<id>mdFile</id>
+		</dataObject>
+
+		<!-- The wind files named in the mdf: the noise model perturbs them per member -->
+		<dataObject className="org.openda.model_delft3d.D3dWindFile">
+			<file>%runid%.mdf</file>
+			<id>windwuFile</id>
+			<arg>wu</arg>
+		</dataObject>
+		<dataObject className="org.openda.model_delft3d.D3dWindFile">
+			<file>%runid%.mdf</file>
+			<id>windwvFile</id>
+			<arg>wv</arg>
+		</dataObject>
+
+		<!-- The stations' history: the predictors -->
+		<dataObject className="org.openda.model_delft3d.NetcdfD3dHisDataObject">
+			<file>trih-%runid%.nc</file>
+			<id>trih-file</id>
+		</dataObject>
+
+		<!-- The state: read from the map file at the window end, the analysis written into
+		     tri-rst.restart-in, the restart the mdf starts the next window from (Restid). -->
+		<dataObject className="org.openda.model_delft3d.NetcdfD3dMapDataObject">
+			<file>trim-%runid%.nc</file>
+			<id>states</id>
+			<arg>tri-rst.restart-in</arg>
+			<arg>%targetTime%</arg>
+		</dataObject>
+	</inputOutput>
+
+</blackBoxWrapperConfig>

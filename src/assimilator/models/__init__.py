@@ -13,9 +13,10 @@
 
 from .base import ForwardModel
 from .simstrat import Simstrat
+from .delft3d import Delft3D
 
 # name -> model class
-MODELS = {Simstrat.name: Simstrat}
+MODELS = {Simstrat.name: Simstrat, Delft3D.name: Delft3D}
 
 
 def register_model(cls):

@@ -1,0 +1,123 @@
+"""The Delft3D binding's OpenDA files for a tiny fake setup (no Delft3D, no OpenDA run): the
+observations as NOOS series at the nearest layer, the predictors, the wind noise on the wind file's
+grid, and the run's times in the mdf with its Wstres line kept aside."""
+import pandas as pd
+import pytest
+
+import assimilator
+
+MDF = """Ident  = #Delft3D-FLOW 3.59.01.57433#
+MNKmax = 10 8 3
+Itdate = #2024-01-01#
+Tunit  = #M#
+Tstart = 0.0000000e+00
+Tstop  = 1.0000000e+03
+Tzone  = 0
+Restid = #restart-in#
+Filsta = #stations.obs#
+Wstres =  6.3e-04 0 7.23e-03 100 7.23e-03 100
+Filwu  = #WindU.amu#
+Filwv  = #WindV.amv#
+Flmap  = 0.0 1440 1000.0
+Flhis  = 0.0 30 1000.0
+"""
+
+WIND_HEADER = """FileVersion = 1.03
+filetype = meteo_on_equidistant_grid
+n_cols = 4
+n_rows = 3
+x_llcenter = 1000
+y_llcenter = 2000
+dx = 500
+dy = 500
+TIME = 0.0 hours since 2024-01-01 00:00:00 +00:00
+"""
+
+STATIONS = '{"layer_depths": [20.0, 5.0, 1.0], "stations": {"North": [2, 3], "South": [7, 5]}}'
+
+NOISE = {"variables": {"windu": {"sigma_mps": 1.1, "temporal_correlation_h": 6.0, "spatial_correlation_m": 5000},
+                       "windv": {"sigma_mps": 1.1, "temporal_correlation_h": 6.0, "spatial_correlation_m": 5000}}}
+
+
+def _setup(tmp_path, rows):
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    (inputs / "Run.mdf").write_text(MDF)
+    (inputs / "WindU.amu").write_text(WIND_HEADER)
+    (inputs / "WindV.amv").write_text(WIND_HEADER)
+    (inputs / "stations.json").write_text(STATIONS)
+    for f in ("tri-rst.restart-in", "trim-Run.nc", "trih-Run.nc", "tri-rst.Run.20240101.000000"):
+        (inputs / f).write_bytes(b"\0")
+    pd.DataFrame(rows, columns=["station", "time", "depth", "value"]).to_csv(tmp_path / "obs.csv", index=False)
+    return {"lake": "fake", "model": "delft3d", "engine": "openda", "algorithm": "EnKF", "n_members": 3,
+            "start_date": "2024-10-06", "end_date": "2024-10-07", "sigma_obs": 0.1,
+            "model_inputs_path": str(inputs), "ensemble_base": str(tmp_path / "run"),
+            "obs_file": str(tmp_path / "obs.csv"), "perturbations": NOISE}
+
+
+OBS = [("North", "2024-10-06T06:00", 1.1, 17.5), ("North", "2024-10-06T12:00", 1.1, 17.7),
+       ("South", "2024-10-06T12:00", 4.0, 15.0), ("South", "2024-10-07T00:00", 4.0, 15.2),
+       ("North", "2024-10-08T00:00", 1.1, 99.0)]           # after the run: left out
+
+
+def test_delft3d_openda_files(tmp_path):
+    assimilator.run(_setup(tmp_path, OBS), skip_oda=True)
+    oda = tmp_path / "openda_delft3d_fake_enkf"
+    stoch, tmpl, obs = oda / "stochModel", oda / "stochModel" / "template", oda / "stochObserver"
+
+    assert "NoosTimeSeriesStochObserver" in (oda / "run.oda").read_text()
+    assert "delft3dStochModel.gen.xml" in (oda / "parallel.gen.xml").read_text()
+    assert (stoch / "D3DWrapper.xml").is_file() and (stoch / "bin" / "run_delft3d.py").is_file()
+
+    # observations: one series per (station, depth), at the nearest layer (1.1 m -> 3, 4 m -> 2)
+    north = (obs / "North_1.1m.noo").read_text()
+    assert "# Location    : North_1.1m" in north and "# Height      : 3" in north
+    assert north.splitlines()[-2:] == ["202410060600   17.5000", "202410061200   17.7000"]
+    assert "# Height      : 2" in (obs / "South_4m.noo").read_text()
+    noos = (obs / "noosObservations.xml").read_text()
+    assert noos.count("<timeSeries") == 2 and 'standardDeviation="0.1"' in noos
+    assert 'minDateTime="202410060000" maxDateTime="202410070000"' in noos
+
+    # predictors: the station's history at that layer; R1 the state, the wind noise on windu/windv
+    model = (stoch / "delft3dModel.gen.xml").read_text()
+    assert '<vector id="North_1.1m.temperature" ioObjectId="trih-file" elementId="North.GRO.lay-3" />' in model
+    assert '<vector id="South_4m.temperature" ioObjectId="trih-file" elementId="South.GRO.lay-2" />' in model
+    assert '<alias key="runid"       value="Run" />' in model
+    stochmodel = (stoch / "delft3dStochModel.gen.xml").read_text()
+    assert '<vector id="R1" />' in stochmodel and stochmodel.count("<modelExchangeItem") == 2
+    assert stochmodel.count('.temperature" />') == 2
+
+    noise = (stoch / "noiseModelConfig.gen.xml").read_text()
+    assert "202410060000,202410060030,...,202410070000" in noise
+    assert "<x>1000.0,1500.0,...,2500.0</x>" in noise and "<y>2000.0,2500.0,...,3000.0</y>" in noise
+    assert 'standardDeviation="1.1"' in noise and 'horizontalCorrelationScale="5000"' in noise
+
+    # the mdf: the run's times in minutes after Itdate, maps every 6 h, Wstres kept aside
+    mdf = (tmpl / "Run.mdf").read_text()
+    t0, t1 = 279 * 1440, 280 * 1440                      # 2024-10-06 and -07 after 2024-01-01
+    assert f"Tstart = {t0:.7e}" in mdf and f"Tstop  = {t1:.7e}" in mdf
+    assert f"Flmap  = {t0:.7e} 360 {t1:.7e}" in mdf and f"Flhis  = {t0:.7e} 30 {t1:.7e}" in mdf
+    assert "Wstres" not in mdf and "\r" not in mdf
+    assert (tmpl / "wstres.line").read_text().startswith("Wstres")
+    assert (tmpl / "stations.obs").read_text().split() == ["North", "2", "3", "South", "7", "5"]
+
+    # the template: no dated restart or station table; no member forcing (OpenDA makes the noise)
+    assert (tmpl / "tri-rst.restart-in").is_file() and not (tmpl / "tri-rst.Run.20240101.000000").exists()
+    assert not (tmpl / "stations.json").exists()
+    assert not (oda / "forcings").exists()
+
+
+def test_delft3d_refuses_the_python_engine(tmp_path):
+    with pytest.raises(ValueError, match="only with engine 'openda'"):
+        assimilator.run(dict(_setup(tmp_path, OBS), engine="python"))
+
+
+def test_delft3d_station_not_in_table(tmp_path):
+    with pytest.raises(ValueError, match=r"\['East'\].*not in the station table"):
+        assimilator.run(_setup(tmp_path, OBS + [("East", "2024-10-06T12:00", 1.0, 16.0)]), skip_oda=True)
+
+
+def test_delft3d_noise_unknown_variable(tmp_path):
+    cfg = dict(_setup(tmp_path, OBS), perturbations={"variables": {"U": {"sigma": 1.0}}})
+    with pytest.raises(ValueError, match="unknown variable 'U'"):
+        assimilator.run(cfg, skip_oda=True)
