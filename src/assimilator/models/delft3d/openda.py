@@ -37,7 +37,7 @@ from ...openda.config import write
 from ...report import display_path
 from ...sigma import sigma_obs_spec, should_season_split
 from .model import (WARM_START, TRAJECTORY, MJD_EPOCH, LOCALIZATION, DRY_SENTINEL, find_mdf, runid, mdf_value,
-                    reference_date, grid_size, load_stations, layer_depths, nearest_layer)
+                    reference_date, grid_size, load_stations, layer_depths, nearest_layer, cell_centres)
 
 logger = logging.getLogger(__name__)
 
@@ -162,10 +162,12 @@ _NOOS_OBSERVER = """<?xml version="1.0" encoding="UTF-8"?>
 </noosObserver>
 """
 
+# Position and Height are where OpenDA's localization measures from, in the map file's coordinates:
+# the cell centre (m) and the layer centre's z (m, up), times the localization's depth scaling.
 _NOO_HEADER = """#------------------------------------------------------
 # Location    : {sid}
-# Position    : ({m}, {n})
-# Height      : {layer}
+# Position    : ({x:.1f}, {y:.1f})
+# Height      : {z:.6g}
 # Source      : observed
 # Unit        : temperature
 # Timezone    : GMT
@@ -266,15 +268,17 @@ class Delft3DOpenDA(OpenDABinding):
         if obs.empty:
             raise ValueError("no observations in the run window: nothing to assimilate")
 
+        centres = cell_centres(cfg["model_inputs_path"], {s: cells[s] for s in obs[STATION].unique()})
+        alpha = localization["alpha"] if localization else 1.0
         stoch_dir = os.path.join(openda_dir, "stochObserver")
         os.makedirs(stoch_dir, exist_ok=True)
         series = []
         for (station, depth), rows in obs.groupby([STATION, "depth"]):
             sid, layer = series_id(station, depth), nearest_layer(layers, depth)
-            m, n = cells[station]
+            x, y = centres[station]
             rows = rows.sort_values("time")
             with open(os.path.join(stoch_dir, f"{sid}.noo"), "w", newline="\n") as f:
-                f.write(_NOO_HEADER.format(sid=sid, m=m, n=n, layer=layer))
+                f.write(_NOO_HEADER.format(sid=sid, x=x, y=y, z=-layers[layer - 1] * alpha))
                 for t, v in zip(rows["time"], rows["value"]):
                     f.write(f"{t:{NOOS_TIME}}   {v:.4f}\n")
             series.append([sid, station, float(depth), layer])

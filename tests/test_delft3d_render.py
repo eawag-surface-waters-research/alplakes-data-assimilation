@@ -63,6 +63,16 @@ def write_trih(path, seconds, names, temp, layers=LAYERS, ref="2024-01-01 00:00:
             temp.transpose(0, 2, 1)[:, None, :, :]
 
 
+def write_trim(path, m=10, n=8):
+    """A map file with the cell centres: x = 1000 + 100 m, y = 2000 + 100 n (1-based)."""
+    import netCDF4
+    with netCDF4.Dataset(path, "w") as d:
+        d.createDimension("M", m)
+        d.createDimension("N", n)
+        d.createVariable("XZ", "f8", ("M", "N"))[:] = (1000 + 100 * np.arange(1, m + 1))[:, None] * np.ones(n)
+        d.createVariable("YZ", "f8", ("M", "N"))[:] = np.ones(m)[:, None] * (2000 + 100 * np.arange(1, n + 1))
+
+
 def _setup(tmp_path, rows):
     inputs = tmp_path / "inputs"
     inputs.mkdir()
@@ -70,8 +80,9 @@ def _setup(tmp_path, rows):
     (inputs / "WindU.amu").write_text(WIND_HEADER)
     (inputs / "WindV.amv").write_text(WIND_HEADER)
     (inputs / "stations.json").write_text(STATIONS)
-    for f in ("tri-rst.restart-in", "trim-Run.nc", "tri-rst.Run.20240101.000000"):
+    for f in ("tri-rst.restart-in", "tri-rst.Run.20240101.000000"):
         (inputs / f).write_bytes(b"\0")
+    write_trim(inputs / "trim-Run.nc")
     write_trih(inputs / "trih-Run.nc", [0.0], ["North", "South"], np.zeros((1, 2, 3)))
     pd.DataFrame(rows, columns=["station", "time", "depth", "value"]).to_csv(tmp_path / "obs.csv", index=False)
     return {"lake": "fake", "model": "delft3d", "engine": "openda", "algorithm": "EnKF", "n_members": 3,
@@ -94,11 +105,13 @@ def test_delft3d_openda_files(tmp_path):
     assert "delft3dStochModel.gen.xml" in (oda / "parallel.gen.xml").read_text()
     assert (stoch / "D3DWrapper.xml").is_file() and (stoch / "bin" / "run_delft3d.py").is_file()
 
-    # observations: one series per (station, depth), at the nearest layer (1.1 m -> 3, 4 m -> 2)
+    # observations: one series per (station, depth), at the nearest layer (1.1 m -> 3, 4 m -> 2);
+    # positioned at the cell centre and the layer centre, where OpenDA's localization measures from
     north = (obs / "North_1.1m.noo").read_text()
-    assert "# Location    : North_1.1m" in north and "# Height      : 3" in north
+    assert "# Location    : North_1.1m" in north
+    assert "# Position    : (1200.0, 2300.0)" in north and "# Height      : -1\n" in north
     assert north.splitlines()[-2:] == ["202410060600   17.5000", "202410061200   17.7000"]
-    assert "# Height      : 2" in (obs / "South_4m.noo").read_text()
+    assert "# Height      : -5\n" in (obs / "South_4m.noo").read_text()
     noos = (obs / "noosObservations.xml").read_text()
     assert noos.count("<timeSeries") == 2 and 'standardDeviation="0.1"' in noos
     assert 'minDateTime="202410060000" maxDateTime="202410070000"' in noos
@@ -145,6 +158,8 @@ def test_delft3d_localization(tmp_path):
     assert "<localization>hamill</localization>\n\t<distance>280000</distance>" in algo
     loc = json.loads((oda / "stochModel" / "template" / "localization.json").read_text())
     assert loc["alpha"] == pytest.approx(40000)
+    # the observation's height in the same scaled coordinate as the patched map file
+    assert "# Height      : -40000\n" in (oda / "stochObserver" / "North_1.1m.noo").read_text()
 
     with pytest.raises(ValueError, match="needs the EnKF filter"):
         assimilator.run(dict(cfg, algorithm="EnSR"), skip_oda=True)

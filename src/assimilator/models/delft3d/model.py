@@ -93,6 +93,19 @@ def read_trih(path):
     return days, names, depths, temp
 
 
+def cell_centres(model_inputs, cells):
+    """{station: (x, y)}: the centre of each station's cell (m, n), in the map file's coordinates."""
+    import netCDF4
+    with netCDF4.Dataset(os.path.join(model_inputs, f"trim-{runid(model_inputs)}.nc")) as d:
+        x, y = np.asarray(d.variables["XZ"][:], dtype=float), np.asarray(d.variables["YZ"][:], dtype=float)
+    out = {}
+    for s, (m, n) in cells.items():
+        if not (0 < m <= x.shape[0] and 0 < n <= x.shape[1]) or x[m - 1, n - 1] == 0 or y[m - 1, n - 1] == 0:
+            raise ValueError(f"station {s}: cell ({m}, {n}) is outside the grid or dry")
+        out[s] = (float(x[m - 1, n - 1]), float(y[m - 1, n - 1]))
+    return out
+
+
 def layer_depths(model_inputs):
     """The layer centre depths (m below the reference level), layer 1 first, from the history file."""
     return list(read_trih(history_file(model_inputs))[2])
