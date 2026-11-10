@@ -1,11 +1,14 @@
 """The Delft3D binding's OpenDA files for a tiny fake setup (no Delft3D, no OpenDA run): the
 observations as NOOS series at the nearest layer, the predictors, the wind noise on the wind file's
 grid, and the run's times in the mdf with its Wstres line kept aside."""
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
 
 import assimilator
+from assimilator.models.delft3d.model import scale_map_geometry
 
 MDF = """Ident  = #Delft3D-FLOW 3.59.01.57433#
 MNKmax = 10 8 3
@@ -131,6 +134,42 @@ def test_delft3d_openda_files(tmp_path):
     algo = (oda / "algorithms" / "EnKF.gen.xml").read_text()
     assert '<ensembleModel stochParameter="false" stochForcing="true"' in algo
     assert '<mainModel stochParameter="false" stochForcing="false"' in algo
+    assert "<localization>" not in algo and not (tmpl / "localization.json").exists()
+
+
+def test_delft3d_localization(tmp_path):
+    cfg = dict(_setup(tmp_path, OBS), localization={"horizontal_m": 280000, "vertical_m": 7})
+    assimilator.run(cfg, skip_oda=True)
+    oda = tmp_path / "openda_delft3d_fake_enkf"
+    algo = (oda / "algorithms" / "EnKF.gen.xml").read_text()
+    assert "<localization>hamill</localization>\n\t<distance>280000</distance>" in algo
+    loc = json.loads((oda / "stochModel" / "template" / "localization.json").read_text())
+    assert loc["alpha"] == pytest.approx(40000)
+
+    with pytest.raises(ValueError, match="needs the EnKF filter"):
+        assimilator.run(dict(cfg, algorithm="EnSR"), skip_oda=True)
+    with pytest.raises(ValueError, match="missing"):
+        assimilator.run(dict(cfg, localization={"horizontal_m": 5000}), skip_oda=True)
+
+
+def test_scale_map_geometry(tmp_path):
+    """The wrapper's patch: the layer depths scaled, the dry columns moved away, never twice."""
+    import netCDF4
+    trim = tmp_path / "trim-Run.nc"
+    with netCDF4.Dataset(trim, "w") as d:
+        d.createDimension("M", 2)
+        d.createDimension("N", 2)
+        d.createDimension("K_LYR", 3)
+        d.createVariable("ZK_LYR", "f4", ("K_LYR",))[:] = -np.array(LAYERS)
+        d.createVariable("XZ", "f8", ("M", "N"))[:] = [[0, 1000], [1500, 0]]
+        d.createVariable("YZ", "f8", ("M", "N"))[:] = [[0, 2000], [2500, 3000]]
+    assert scale_map_geometry(trim, 100.0) == 2
+    with netCDF4.Dataset(trim) as d:
+        assert np.allclose(d["ZK_LYR"][:], -np.array(LAYERS) * 100)
+        assert d["XZ"][:].tolist() == [[1e12, 1000], [1500, 1e12]]
+        assert d["YZ"][0, 1] == 2000
+    with pytest.raises(RuntimeError, match="already scaled"):
+        scale_map_geometry(trim, 100.0)
 
 
 def test_delft3d_refuses_the_python_engine(tmp_path):

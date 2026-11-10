@@ -50,6 +50,10 @@ class OpenDABinding(ABC):
         end_date, start_day, end_day (formatted model days), save_member_state, instance_dir,
         perturbations (the config's block with noise_in_openda, else None)."""
 
+    def algorithm_extra(self, plan):
+        """Elements the binding adds to the filter's algorithm file (e.g. localization)."""
+        return ""
+
     @abstractmethod
     def wrapper_files(self):
         """[(source path, path under stochModel/)]: the hand-maintained wrapper files."""

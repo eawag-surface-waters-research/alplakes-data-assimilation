@@ -31,6 +31,9 @@ WARM_START = "tri-rst.restart-in"
 STATIONS   = "stations.json"
 TRAJECTORY = "stations_T.csv"
 MJD_EPOCH  = datetime(1858, 11, 17, tzinfo=timezone.utc)
+LOCALIZATION = "localization.json"     # in the template: the wrapper's map geometry scaling
+DRY_SENTINEL = 1e12                     # a dry column's coordinate: far beyond any radius
+SCALED_ATTR  = "openda_loc_alpha"
 
 
 def find_mdf(folder):
@@ -120,6 +123,29 @@ def append_window(trih_path, csv_path):
         for day, row in zip(days, temp.reshape(len(days), -1)):
             if day > last + 1e-6:               # the CSV keeps 1e-8 d
                 f.write(f"{day:.8f}," + ",".join(f"{v:.4f}" for v in row) + "\n")
+
+
+def scale_map_geometry(trim_path, alpha, sentinel=DRY_SENTINEL):
+    """Make OpenDA's localization anisotropic. Its Hamill taper has one radius, over the plain
+    distance sqrt(dx² + dy² + dz²) between the map file's cell coordinates (XZ, YZ, ZK_LYR), so
+    scaling the layer depths by alpha gives a vertical radius of radius / alpha. OpenDA gives a
+    dry column (XZ or YZ = 0) a NaN weight, which would put NaN into the restart: it moves to
+    `sentinel`, weight 0. Returns the number of dry columns."""
+    import netCDF4
+    with netCDF4.Dataset(trim_path, "r+") as d:
+        if SCALED_ATTR in d.ncattrs():
+            raise RuntimeError(f"{trim_path} is already scaled (alpha {d.getncattr(SCALED_ATTR)}): "
+                               "Delft3D did not rewrite it")
+        z, x, y = d.variables["ZK_LYR"], d.variables["XZ"], d.variables["YZ"]
+        xs, ys = np.array(x[:], dtype=float), np.array(y[:], dtype=float)
+        dry = (xs == 0) | (ys == 0)
+        if dry.all():
+            raise ValueError(f"{trim_path}: every column is dry, the map file looks empty")
+        z[:] = np.array(z[:], dtype=float) * alpha
+        xs[dry] = ys[dry] = sentinel
+        x[:], y[:] = xs, ys
+        d.setncattr(SCALED_ATTR, alpha)
+    return int(dry.sum())
 
 
 def _python_engine_only(name):

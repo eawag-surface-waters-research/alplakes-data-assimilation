@@ -14,11 +14,18 @@ back into tri-rst.restart-in, the restart the next window starts from. The wrapp
     template/wstres.line     the mdf's Wstres line, put back by the wrapper for the model run only:
                              OpenDA's mdf writer corrupts it
     template/<Filsta>        the station table's stations, so the history file has them all
+    template/localization.json   with the config's localization: the depth scaling the wrapper
+                             applies to each window's map file (model.scale_map_geometry)
+
+Localization (optional, EnKF only): {"horizontal_m": ..., "vertical_m": ...}, the Gaspari-Cohn
+radii (weight 0 beyond twice the radius). OpenDA's Hamill taper gets the horizontal one; the map
+file's layer depths are scaled by horizontal_m / vertical_m so that, vertically, it acts at vertical_m.
 
 Times in OpenDA are Modified Julian Days. The restart chain is not implemented yet: it needs the
 state_files below saved and restored, and the chain's template methods.
 """
 import os
+import json
 import math
 import logging
 from datetime import timedelta
@@ -29,8 +36,8 @@ from ...openda.binding import OpenDABinding
 from ...openda.config import write
 from ...report import display_path
 from ...sigma import sigma_obs_spec, should_season_split
-from .model import (WARM_START, TRAJECTORY, MJD_EPOCH, find_mdf, runid, mdf_value, reference_date, grid_size,
-                    load_stations, layer_depths, nearest_layer)
+from .model import (WARM_START, TRAJECTORY, MJD_EPOCH, LOCALIZATION, DRY_SENTINEL, find_mdf, runid, mdf_value,
+                    reference_date, grid_size, load_stations, layer_depths, nearest_layer)
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +187,24 @@ def check_noise(block):
     return block
 
 
+def check_localization(cfg):
+    """The config's localization block -> {horizontal_m, vertical_m, alpha}, or None when off."""
+    block = cfg.get("localization")
+    if not block:
+        return None
+    if cfg["algorithm"] != "EnKF":
+        raise ValueError(f"Delft3D localization needs the EnKF filter, not {cfg['algorithm']}")
+    missing = [k for k in ("horizontal_m", "vertical_m") if k not in block]
+    if missing:
+        raise ValueError(f"Delft3D localization is missing {missing}")
+    h, v = float(block["horizontal_m"]), float(block["vertical_m"])
+    if h <= 0 or v <= 0:
+        raise ValueError("Delft3D localization radii must be positive")
+    if 2 * h > DRY_SENTINEL / 1e3:
+        raise ValueError(f"Delft3D localization: horizontal_m {h:g} reaches the dry columns")
+    return {"horizontal_m": h, "vertical_m": v, "alpha": h / v}
+
+
 def wind_grid(path):
     """The x and y cell centres of a meteo_on_equidistant_grid file, in OpenDA's 'a,b,...,z' form."""
     head = {}
@@ -228,6 +253,7 @@ class Delft3DOpenDA(OpenDABinding):
         """One NOOS series per (station, depth) observed in the run, at the layer nearest the depth."""
         if should_season_split(cfg) or isinstance(sigma_obs_spec(cfg), dict):
             raise ValueError("Delft3D takes one sigma_obs for the run (no seasonal sigma yet)")
+        localization = check_localization(cfg)
         cells  = load_stations(cfg["model_inputs_path"])
         layers = layer_depths(cfg["model_inputs_path"])
         obs = load_obs(cfg["obs_file"]).dropna(subset=["value"])
@@ -260,7 +286,13 @@ class Delft3DOpenDA(OpenDABinding):
                     f"{obs['time'].nunique()} observation times)")
         return {"series": series, "obs_std": float(sigma_obs_spec(cfg)),
                 "cells": {s: list(c) for s, c in cells.items()}, "map_step_min": step,
-                "n_times": int(obs["time"].nunique())}
+                "n_times": int(obs["time"].nunique()), "localization": localization}
+
+    def algorithm_extra(self, plan):
+        loc = plan.get("localization")
+        if not loc:
+            return ""
+        return f"\n\t<localization>hamill</localization>\n\t<distance>{loc['horizontal_m']:g}</distance>"
 
     # --- model and observer files -------------------------------------------------------------
 
@@ -272,6 +304,14 @@ class Delft3DOpenDA(OpenDABinding):
         start, end   = utc(run["start_date"]), utc(run["end_date"])
         mdf_text     = self._render_mdf(template_dir, plan, start, end)
         self._write_stations(template_dir, mdf_text, plan["cells"])
+        loc = plan.get("localization")
+        if loc:
+            write(os.path.join(template_dir, LOCALIZATION),
+                  json.dumps({"alpha": loc["alpha"], "sentinel": DRY_SENTINEL}) + "\n")
+            logger.info(f"[adapter] localization: {loc['horizontal_m']:g} m horizontally, "
+                        f"{loc['vertical_m']:g} m vertically (layer depths x {loc['alpha']:g})")
+        elif os.path.exists(os.path.join(template_dir, LOCALIZATION)):
+            os.remove(os.path.join(template_dir, LOCALIZATION))     # a reused template's
 
         series = plan["series"]
         predictors = "\n".join(f'\t\t\t<vector id="{sid}.temperature" />' for sid, *_ in series)

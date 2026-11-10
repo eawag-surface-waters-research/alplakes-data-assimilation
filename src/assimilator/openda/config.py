@@ -151,7 +151,7 @@ def render(openda_dir, binding, filter_type, n_members, plan, start_date, end_da
     # The members' forcing noise: OpenDA's noise model only if the binding makes it (else the
     # forcing files are perturbed beforehand); the main model always runs without noise.
     algo_cfg = _ALGORITHM.format(root=spec["root"], schema=spec["schema"], filter=filter_type,
-                                 n_members=n_members, extra=spec.get("extra", ""),
+                                 n_members=n_members, extra=spec.get("extra", "") + binding.algorithm_extra(plan),
                                  noise=str(binding.noise_in_openda).lower())
     write(os.path.join(openda_dir, "run.oda"), oda)
     write(os.path.join(openda_dir, "parallel.gen.xml"), parallel)
