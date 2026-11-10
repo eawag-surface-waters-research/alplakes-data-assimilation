@@ -127,6 +127,10 @@ def test_delft3d_openda_files(tmp_path):
     assert (tmpl / "tri-rst.restart-in").is_file() and not (tmpl / "tri-rst.Run.20240101.000000").exists()
     assert not (tmpl / "stations.json").exists()
     assert not (oda / "forcings").exists()
+    # OpenDA applies the noise to the members only
+    algo = (oda / "algorithms" / "EnKF.gen.xml").read_text()
+    assert '<ensembleModel stochParameter="false" stochForcing="true"' in algo
+    assert '<mainModel stochParameter="false" stochForcing="false"' in algo
 
 
 def test_delft3d_refuses_the_python_engine(tmp_path):

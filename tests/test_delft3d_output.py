@@ -26,8 +26,9 @@ def _member(tmp_path, k, north, south):
 
 
 def test_trajectory_appends_windows(tmp_path):
-    csv = _member(tmp_path, 1, [6, 10, 14], [8, 8, 8])
+    csv = _member(tmp_path, 1, [6, 10, 14], [-999, 8, 8])     # South's 20 m layer below the bed
     df = pd.read_csv(csv)
+    assert df["South@20"].isna().all()
     assert list(df.columns) == ["time", "North@20", "North@5", "North@1", "South@20", "South@5", "South@1"]
     # the second window's first row repeats the first window's last time: kept once
     assert np.allclose(df["time"], MJD_2024 + np.arange(4) / 24)

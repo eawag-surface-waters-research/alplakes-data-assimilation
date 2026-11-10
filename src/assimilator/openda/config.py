@@ -103,7 +103,7 @@ _ALGORITHM = """<?xml version="1.0" encoding="UTF-8"?>
 \t<analysisTimes type="fromObservationTimes" skipAtFinalTime="false" />
 \t<mainModel stochParameter="false" stochForcing="false" stochInit="false" />
 \t<ensembleSize>{n_members}</ensembleSize>
-\t<ensembleModel stochParameter="false" stochForcing="false" stochInit="false" />{extra}
+\t<ensembleModel stochParameter="false" stochForcing="{noise}" stochInit="false" />{extra}
 </{root}>
 """
 
@@ -148,8 +148,11 @@ def render(openda_dir, binding, filter_type, n_members, plan, start_date, end_da
             in_file=xml_escape(in_file), seed="" if seed is None else _ODA_SEED.format(seed=int(seed))),
     )
     parallel = _PARALLEL.format(max_threads=max_threads if max_threads else n_members + 1, name=binding.name)
+    # The members' forcing noise: OpenDA's noise model only if the binding makes it (else the
+    # forcing files are perturbed beforehand); the main model always runs without noise.
     algo_cfg = _ALGORITHM.format(root=spec["root"], schema=spec["schema"], filter=filter_type,
-                                 n_members=n_members, extra=spec.get("extra", ""))
+                                 n_members=n_members, extra=spec.get("extra", ""),
+                                 noise=str(binding.noise_in_openda).lower())
     write(os.path.join(openda_dir, "run.oda"), oda)
     write(os.path.join(openda_dir, "parallel.gen.xml"), parallel)
     write(os.path.join(openda_dir, "algorithms", algo_file), algo_cfg)

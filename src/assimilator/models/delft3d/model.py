@@ -77,7 +77,7 @@ def history_file(folder):
 
 def read_trih(path):
     """A history file: (times in MJD days, station names, layer centre depths in m below the
-    reference level with layer 1 first, temperature[time, station, layer])."""
+    reference level with layer 1 first, temperature[time, station, layer]; NaN below the bed)."""
     import netCDF4
     with netCDF4.Dataset(path) as d:
         t = d.variables["time"]
@@ -86,6 +86,7 @@ def read_trih(path):
         names = [str(s).strip() for s in netCDF4.chartostring(d.variables["NAMST"][:])]
         depths = -np.asarray(d.variables["ZK_LYR"][:], dtype=float)
         temp = np.asarray(d.variables["GRO"][:, 0, :, :], dtype=float).transpose(0, 2, 1)
+    temp[temp <= -999] = np.nan                 # Delft3D's value for dry (below-bed) layers
     return days, names, depths, temp
 
 
