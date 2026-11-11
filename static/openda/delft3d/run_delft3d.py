@@ -9,11 +9,14 @@ OpenDA's mdf writer corrupts a Wstres line, so the binding keeps it in wstres.li
 OpenDA sees never has one. After the run it appends the window's station temperatures to the
 member's trajectory (stations_T.csv): the next window's run overwrites the history file. With
 localization (localization.json) it then scales the map file's layer depths, from which OpenDA
-takes the distances. The engine side of this contract is assimilator/models/delft3d/openda.py.
+takes the distances. In a restart chain it stops a member whose restart is still the template's
+warm start: OpenDA did not restore it. The engine side of this contract is
+assimilator/models/delft3d/openda.py.
 
 Usage: run_delft3d.py <runid>
 """
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -29,6 +32,9 @@ from assimilator.models.delft3d.model import (TRAJECTORY, LOCALIZATION, append_w
 
 WSTRES_FILE = "wstres.line"
 RESTART_IN  = "tri-rst.restart-in"
+# restart chain: openda/adapter.py's marker, and the warm start's hash (Delft3DOpenDA.UNRESTORED)
+RESTART_MARKER = "RESTART_EXPECTED"
+UNRESTORED     = "restart-in.sha256"
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +62,16 @@ def inject_wstres(mdf):
     at = next((i for i, ln in enumerate(lines) if ln.lstrip().lower().startswith("filwu")), len(lines))
     _write(mdf, lines[:at] + wstres + lines[at:])
     return True
+
+
+def not_restored():
+    """In a restart chain, whether this member's restart is still the template's warm start."""
+    if not (os.path.isfile(RESTART_MARKER) and os.path.isfile(UNRESTORED)):
+        return False
+    with open(RESTART_IN, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    with open(UNRESTORED) as f:
+        return digest == f.read().strip()
 
 
 def run_delft3d():
@@ -87,6 +103,10 @@ def main():
     logging.getLogger().addHandler(console)
     t0 = time.perf_counter()
 
+    if not_restored():
+        logger.error("restart chain: %s is still the warm start, OpenDA did not restore this member",
+                     RESTART_IN)
+        sys.exit(3)
     # OpenDA overwrites the restart with the analysis: a read-only one (kept by the dir clone) fails.
     if os.path.isfile(RESTART_IN):
         os.chmod(RESTART_IN, os.stat(RESTART_IN).st_mode | 0o200)

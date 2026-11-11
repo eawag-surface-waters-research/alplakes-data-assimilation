@@ -102,7 +102,8 @@ def adapt(cfg, binding, restart_in=None):
         binding.point_config_at_shared(template_dir, SHARED_REL)
         kept, total = binding.cut_forcing(model_inputs, template_dir, binding.model_time(cfg["start_date"]),
                                           binding.model_time(cfg["end_date"]))
-        logger.info(f"[adapter] {n} shared input file(s) updated, {binding.forcing_file} cut to {kept}/{total} rows")
+        if binding.forcing_file:
+            logger.info(f"[adapter] {n} shared input file(s) updated, {binding.forcing_file} cut to {kept}/{total} rows")
 
     for i in range(0 if binding.noise_in_openda else cfg["n_members"] + 1):
         src = binding.member_forcing(cfg["ensemble_base"], i)

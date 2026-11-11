@@ -21,12 +21,17 @@ Localization (optional, EnKF only): {"horizontal_m": ..., "vertical_m": ...}, th
 radii (weight 0 beyond twice the radius). OpenDA's Hamill taper gets the horizontal one; the map
 file's layer depths are scaled by horizontal_m / vertical_m so that, vertically, it acts at vertical_m.
 
-Times in OpenDA are Modified Julian Days. The restart chain is not implemented yet: it needs the
-state_files below saved and restored, and the chain's template methods.
+Times in OpenDA are Modified Julian Days.
+
+Restart chain (openda/restart.py): each member's tri-rst.restart-in is saved at the run's end and
+restored at the next run's start. The template keeps the warm start (OpenDA opens the state file
+before restoring) with its SHA-256 in restart-in.sha256: the wrapper stops a member whose restart is
+still the warm start. The wind files stay whole (no forcing to cut, no shared inputs).
 """
 import os
 import json
 import math
+import hashlib
 import logging
 from datetime import timedelta
 
@@ -46,7 +51,7 @@ STATIC_OPENDA = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.
 
 NOOS_TIME   = "%Y%m%d%H%M"
 WSTRES_FILE = "wstres.line"
-NOT_YET     = "the Delft3D restart chain is not implemented yet"
+UNRESTORED  = "restart-in.sha256"     # restart chain: the warm start's hash (run_delft3d.py keeps a copy)
 
 # The config's perturbations for Delft3D: OpenDA's maps noise on the wind files, per component.
 NOISE_VARIABLES = {"windu": ("Filwu", "wind-u"), "windv": ("Filwv", "wind-v")}
@@ -319,8 +324,10 @@ class Delft3DOpenDA(OpenDABinding):
 
         series = plan["series"]
         predictors = "\n".join(f'\t\t\t<vector id="{sid}.temperature" />' for sid, *_ in series)
+        # OpenDA's history-file element ids count the layers from 0 (lay-0 is layer 1): checked
+        # against the members' trajectories, lay-N reads layer N+1
         outputs = "\n".join(f'\t\t<vector id="{sid}.temperature" ioObjectId="trih-file" '
-                            f'elementId="{station}.GRO.lay-{layer}" />' for sid, station, _, layer in series)
+                            f'elementId="{station}.GRO.lay-{layer - 1}" />' for sid, station, _, layer in series)
         noise_items = "\n".join(
             f'\t\t\t\t\t<exchangeItem id="{var}_noise">\n\t\t\t\t\t\t<modelExchangeItem id="{var}" />\n'
             f'\t\t\t\t\t</exchangeItem>' for var in noise["variables"])
@@ -413,9 +420,33 @@ class Delft3DOpenDA(OpenDABinding):
         src = os.path.join(model_inputs, WARM_START)
         if not os.path.isfile(src):
             return None
+        unrestored = os.path.join(template_dir, UNRESTORED)
+        if os.path.exists(unrestored):
+            os.remove(unrestored)               # a reused chain template's
         with open(find_mdf(model_inputs), encoding="utf-8", errors="replace") as f:
             m, n, k = grid_size(f.read())
         return src, m * n * k
+
+    def fill_template_sentinel(self, model_inputs, template_dir, sentinel):
+        """Restart chain: keep the warm start in the template (OpenDA reads the state file before it
+        restores the members) and write its hash, so the wrapper stops a member left on it."""
+        restart = os.path.join(template_dir, WARM_START)
+        if not os.path.isfile(restart):
+            raise FileNotFoundError(f"no {WARM_START} in {display_path(model_inputs)}: needed as the "
+                                    f"restart chain's template state")
+        with open(restart, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        write(os.path.join(template_dir, UNRESTORED), digest + "\n")
+        with open(find_mdf(template_dir), encoding="utf-8", errors="replace") as f:
+            m, n, k = grid_size(f.read())
+        return m * n * k
+
+    def cut_forcing(self, model_inputs, template_dir, start_day, end_day):
+        """Restart chain: nothing to cut, the wind files stay whole (OpenDA adds the noise to them)."""
+        return 0, 0
+
+    def point_config_at_shared(self, template_dir, rel):
+        """Restart chain: no shared inputs."""
 
     def output_depths(self, model_inputs):
         return []
@@ -429,19 +460,10 @@ class Delft3DOpenDA(OpenDABinding):
                 "binary": model_cfg.get("delft3d_entrypoint", "/delft3d_6_02_10_142612/entrypoint.sh"),
                 "mount_base": "/openda"}
 
-    # --- not used: OpenDA makes the noise, and the restart chain is not implemented yet ---------
+    # --- not used: OpenDA makes the noise ------------------------------------------------------
 
     def member_forcing(self, ensemble_base, i):
         raise NotImplementedError("Delft3D's forcing noise is made by OpenDA: there is no member forcing")
 
     def forcing_name(self, i):
         raise NotImplementedError("Delft3D's forcing noise is made by OpenDA: there is no member forcing")
-
-    def fill_template_sentinel(self, model_inputs, template_dir, sentinel):
-        raise NotImplementedError(NOT_YET)
-
-    def cut_forcing(self, model_inputs, template_dir, start_day, end_day):
-        raise NotImplementedError(NOT_YET)
-
-    def point_config_at_shared(self, template_dir, rel):
-        raise NotImplementedError(NOT_YET)

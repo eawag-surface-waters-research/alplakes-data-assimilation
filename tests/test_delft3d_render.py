@@ -116,10 +116,11 @@ def test_delft3d_openda_files(tmp_path):
     assert noos.count("<timeSeries") == 2 and 'standardDeviation="0.1"' in noos
     assert 'minDateTime="202410060000" maxDateTime="202410070000"' in noos
 
-    # predictors: the station's history at that layer; R1 the state, the wind noise on windu/windv
+    # predictors: the station's history at that layer, in OpenDA's 0-based layer ids (layer 3 is
+    # lay-2); R1 the state, the wind noise on windu/windv
     model = (stoch / "delft3dModel.gen.xml").read_text()
-    assert '<vector id="North_1.1m.temperature" ioObjectId="trih-file" elementId="North.GRO.lay-3" />' in model
-    assert '<vector id="South_4m.temperature" ioObjectId="trih-file" elementId="South.GRO.lay-2" />' in model
+    assert '<vector id="North_1.1m.temperature" ioObjectId="trih-file" elementId="North.GRO.lay-2" />' in model
+    assert '<vector id="South_4m.temperature" ioObjectId="trih-file" elementId="South.GRO.lay-1" />' in model
     assert '<alias key="runid"       value="Run" />' in model
     stochmodel = (stoch / "delft3dStochModel.gen.xml").read_text()
     assert '<vector id="R1" />' in stochmodel and stochmodel.count("<modelExchangeItem") == 2
@@ -148,6 +149,11 @@ def test_delft3d_openda_files(tmp_path):
     assert '<ensembleModel stochParameter="false" stochForcing="true"' in algo
     assert '<mainModel stochParameter="false" stochForcing="false"' in algo
     assert "<localization>" not in algo and not (tmpl / "localization.json").exists()
+    # the result file keeps the full state by default; "small" leaves out a 3D state
+    assert 'maxSize="10000000"' in (oda / "run.oda").read_text()
+    (tmp_path / "small").mkdir()
+    assimilator.run(dict(_setup(tmp_path / "small", OBS), openda_results="small"), skip_oda=True)
+    assert 'maxSize="100000"' in (tmp_path / "small" / "openda_delft3d_fake_enkf" / "run.oda").read_text()
 
 
 def test_delft3d_localization(tmp_path):
@@ -165,6 +171,45 @@ def test_delft3d_localization(tmp_path):
         assimilator.run(dict(cfg, algorithm="EnSR"), skip_oda=True)
     with pytest.raises(ValueError, match="missing"):
         assimilator.run(dict(cfg, localization={"horizontal_m": 5000}), skip_oda=True)
+
+
+def test_delft3d_restart_chain(tmp_path):
+    """Cold start: the warm start as usual, every member's restart saved at the end. Continuing: the
+    saved ensemble restored over a template that keeps the warm start and its hash."""
+    import hashlib
+    cfg = dict(_setup(tmp_path, OBS), openda_restart={"dir": str(tmp_path / "chain")})
+    assimilator.run(cfg, skip_oda=True)
+    oda = tmp_path / "openda_delft3d_fake_enkf"
+    tmpl = oda / "stochModel" / "template"
+    assert "<restartInFile></restartInFile>" in (oda / "run.oda").read_text()
+    assert "<modelStateFile>tri-rst.restart-in</modelStateFile>" in (oda / "stochModel" / "delft3dModel.gen.xml").read_text()
+    assert not (tmpl / "RESTART_EXPECTED").exists() and not (tmpl / "restart-in.sha256").exists()
+
+    (tmp_path / "chain").mkdir()
+    (tmp_path / "chain" / "restart_20241006T0000Z.zip").write_bytes(b"PK")
+    assimilator.run(cfg, skip_oda=True)
+    assert "<restartInFile>../chain/restart_20241006T0000Z.zip</restartInFile>" in (oda / "run.oda").read_text()
+    assert (tmpl / "RESTART_EXPECTED").is_file()
+    assert (tmpl / "restart-in.sha256").read_text().strip() == \
+        hashlib.sha256((tmpl / "tri-rst.restart-in").read_bytes()).hexdigest()
+
+    # a plain run in the same folder drops the chain's files
+    assimilator.run(dict(cfg, openda_restart=None), skip_oda=True)
+    assert not (tmpl / "RESTART_EXPECTED").exists() and not (tmpl / "restart-in.sha256").exists()
+
+
+def test_remove_work_dirs(tmp_path):
+    """openda_results "small": the work dirs go, their wrapper logs are kept in log/."""
+    from assimilator.openda.engine import remove_work_dirs
+    from assimilator.models.delft3d.openda import Delft3DOpenDA
+    for k in range(3):
+        (tmp_path / "Results" / f"work{k}").mkdir(parents=True)
+        (tmp_path / "Results" / f"work{k}" / "trim-Run.nc").write_bytes(b"\0")
+        (tmp_path / "Results" / f"work{k}" / "delft3d_wrapper.log").write_text(f"member {k}")
+    (tmp_path / "Results" / "member1_stations_T.csv").write_text("time\n")
+    remove_work_dirs(str(tmp_path), 2, Delft3DOpenDA())
+    assert sorted(p.name for p in (tmp_path / "Results").iterdir()) == ["member1_stations_T.csv"]
+    assert (tmp_path / "log" / "wrapper_work2.log").read_text() == "member 2"
 
 
 def test_scale_map_geometry(tmp_path):
