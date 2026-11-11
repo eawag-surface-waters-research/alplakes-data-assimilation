@@ -66,7 +66,7 @@ def prepare_openda_files(cfg, binding, max_threads=None, restart=None, seed=None
     noise = read_perturbations(cfg)[0] if binding.noise_in_openda else None
     oda_file = render(cfg["openda_dir"], binding, cfg["algorithm"], cfg["n_members"], plan,
                       cfg["start_date"], cfg["end_date"], max_threads=max_threads, restart=restart,
-                      seed=seed, perturbations=noise)
+                      seed=seed, perturbations=noise, results=cfg.get("openda_results", "full"))
     return oda_file, plan
 
 
@@ -122,6 +122,20 @@ def run_openda(cfg, model, skip_oda=False):
     out_csv, skill = report_summary("openda", cfg["algorithm"], member_files, cfg["lake"], cfg["obs_file"],
                                     openda_dir, model)
     log_run_footer(cfg, skill, n_analysis, None, elapsed, out_csv)
+    if cfg.get("openda_results", "full") == "small" and not restart_dir:
+        remove_work_dirs(openda_dir, n_members, binding)
+
+
+def remove_work_dirs(openda_dir, n_members, binding):
+    """A small run folder: the members' model copies go once their trajectories are kept in
+    Results/; each wrapper log moves to log/wrapper_work<k>.log. Only after a run that finished."""
+    log_dir = os.path.join(openda_dir, "log")
+    os.makedirs(log_dir, exist_ok=True)
+    for k in range(n_members + 1):
+        work = os.path.join(openda_dir, "Results", f"work{k}")
+        if binding.wrapper_log and os.path.isfile(os.path.join(work, binding.wrapper_log)):
+            shutil.move(os.path.join(work, binding.wrapper_log), os.path.join(log_dir, f"wrapper_work{k}.log"))
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _keep_members(cfg, model, binding):

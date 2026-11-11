@@ -35,6 +35,12 @@ def results_filename(filter_type):
     return f"{filter_type.lower()}_results.py"
 
 
+# The result file's largest item (cfg "openda_results"): "full" keeps the model state, "small" only
+# items up to 100 000 values (observations, predictions, spread), not a 3D model's state. "small"
+# also removes the work dirs after a finished run (engine.remove_work_dirs).
+RESULTS_MAX_SIZE = {"full": 10000000, "small": 100000}
+
+
 _ODA = """<?xml version="1.0" encoding="UTF-8"?>
 <openDaApplication xmlns="http://www.openda.org" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.openda.org http://schemas.openda.org/openDaApplication.xsd">
 
@@ -62,7 +68,7 @@ _ODA = """<?xml version="1.0" encoding="UTF-8"?>
 \t\t\t<configFile>{results_file}</configFile>
 \t\t\t<selection>
 \t\t\t\t<!-- Verbose: stores x_f_central and x_a_central (full-grid profiles) -->
-\t\t\t\t<resultItem outputLevel="Verbose" maxSize="10000000" />
+\t\t\t\t<resultItem outputLevel="Verbose" maxSize="{results_max_size}" />
 \t\t\t</selection>
 \t\t</resultWriter>
 \t</resultWriters>
@@ -115,14 +121,18 @@ def write(path, text):
 
 
 def render(openda_dir, binding, filter_type, n_members, plan, start_date, end_date,
-           results_subdir="Results", max_threads=None, restart=None, seed=None, perturbations=None):
+           results_subdir="Results", max_threads=None, restart=None, seed=None, perturbations=None,
+           results="full"):
     """Write the OpenDA configuration of one run over (start_date, end_date] into `openda_dir` and
     return the .oda file to run. `plan` is binding.prepare_observations' result. `max_threads` caps
     the model instances run at once (default: all n_members + 1). `restart` is None for a plain run,
     "" for a restart chain's cold start, or the restart file to continue from; `seed` is the run's
-    random seed (restart chain). `perturbations`: the noise OpenDA makes (binding.noise_in_openda)."""
+    random seed (restart chain). `perturbations`: the noise OpenDA makes (binding.noise_in_openda).
+    `results`: what the result file keeps (RESULTS_MAX_SIZE)."""
     if filter_type not in FILTERS:
         raise ValueError(f"unknown filter '{filter_type}'; choose from {sorted(FILTERS)}")
+    if results not in RESULTS_MAX_SIZE:
+        raise ValueError(f"openda_results '{results}': choose from {sorted(RESULTS_MAX_SIZE)}")
     spec  = FILTERS[filter_type]
     chain = restart is not None
     save_member_state = bool(spec.get("needs_restart")) or chain
@@ -144,6 +154,7 @@ def render(openda_dir, binding, filter_type, n_members, plan, start_date, end_da
         filter=filter_type, algo_class=spec["class"], algo_config=algo_file,
         observer_class=binding.observer_class, observer_config=binding.observer_config,
         results_dir=results_subdir, results_file=results_filename(filter_type),
+        results_max_size=RESULTS_MAX_SIZE[results],
         restart="" if not chain else _ODA_RESTART.format(
             in_file=xml_escape(in_file), seed="" if seed is None else _ODA_SEED.format(seed=int(seed))),
     )
