@@ -9,7 +9,8 @@ OpenDA's mdf writer corrupts a Wstres line, so the binding keeps it in wstres.li
 OpenDA sees never has one. After the run it appends the window's station temperatures to the
 member's trajectory (stations_T.csv): the next window's run overwrites the history file. With
 localization (localization.json) it then scales the map file's layer depths, from which OpenDA
-takes the distances. In a restart chain it stops a member whose restart is still the template's
+takes the distances. With surface output (surface_output.json) a window over one of its days
+writes hourly maps, and their surface goes to Results/member<k>_surface_T.csv. In a restart chain it stops a member whose restart is still the template's
 warm start: OpenDA did not restore it. The engine side of this contract is
 assimilator/models/delft3d/openda.py.
 
@@ -27,8 +28,9 @@ import time
 # This file lives at <openda_dir>/stochModel/bin/; the assimilator package is found through
 # PYTHONPATH, set by the engine.
 OPENDA_DIR  = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from assimilator.models.delft3d.model import (TRAJECTORY, LOCALIZATION, append_window,   # noqa: E402
-                                              scale_map_geometry)
+from assimilator.models.delft3d.model import (TRAJECTORY, LOCALIZATION, SURFACE, SURFACE_FIELD,  # noqa: E402
+                                              append_window, append_surface, scale_map_geometry,
+                                              surface_map_step)
 
 WSTRES_FILE = "wstres.line"
 RESTART_IN  = "tri-rst.restart-in"
@@ -62,6 +64,22 @@ def inject_wstres(mdf):
     at = next((i for i, ln in enumerate(lines) if ln.lstrip().lower().startswith("filwu")), len(lines))
     _write(mdf, lines[:at] + wstres + lines[at:])
     return True
+
+
+def set_flmap_step(mdf, step):
+    """Delft3D's map output every `step` minutes for this run. Returns the mdf's own Flmap line."""
+    lines = _read(mdf)
+    i = next(i for i, ln in enumerate(lines) if ln.lstrip().startswith("Flmap"))
+    original = lines[i]
+    t0, _, t1 = original.split("=", 1)[1].split()
+    lines[i] = f"Flmap  = {t0} {step} {t1}"
+    _write(mdf, lines)
+    return original
+
+
+def restore_line(mdf, key, original):
+    lines = _read(mdf)
+    _write(mdf, [original if ln.lstrip().startswith(key) else ln for ln in lines])
 
 
 def not_restored():
@@ -118,12 +136,30 @@ def main():
     strip_wstres(mdf)                           # a clean mdf, also after a crashed run
     if not inject_wstres(mdf):
         logger.warning("no %s: Delft3D runs with its default wind drag", WSTRES_FILE)
+    # Surface output: a window over one of its days writes maps every step_min (OpenDA still
+    # takes the state at the window end); the mdf's own Flmap goes back after the run.
+    surface, flmap = None, None
+    if os.path.isfile(SURFACE):
+        with open(SURFACE) as f:
+            surface = json.load(f)
+        with open(mdf, encoding="utf-8", errors="replace") as f:
+            step = surface_map_step(f.read(), surface["spans"], surface["step_min"])
+        if step:
+            flmap = set_flmap_step(mdf, step)
     try:
         code = run_delft3d()
     finally:
         strip_wstres(mdf)                       # the mdf OpenDA reads back never has Wstres
+        if flmap:
+            restore_line(mdf, "Flmap", flmap)
     if code == 0:
         append_window(f"trih-{sys.argv[1]}.nc", TRAJECTORY)
+        # work<k> is member k (work0 is OpenDA's main model); Results/ outlives the work dirs
+        member = os.path.basename(os.getcwd())[len("work"):]
+        if flmap and member.isdigit() and int(member) > 0:
+            out = os.path.join(OPENDA_DIR, "Results", f"member{member}_{SURFACE_FIELD}")
+            n = append_surface(f"trim-{sys.argv[1]}.nc", out, surface["spans"])
+            logger.info("surface output: %d time(s) -> %s", n, out)
         # Localization: OpenDA reads the cell coordinates from this map file next. Not caught: a
         # failure here would give a run without localization that looks healthy.
         if os.path.isfile(LOCALIZATION):

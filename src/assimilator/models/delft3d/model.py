@@ -9,7 +9,9 @@ run; the history file also gives the layer depths) and stations.json, the statio
 Observations name their station (observations.STATION); each depth is assimilated at the model
 layer nearest to it. A member's trajectory is stations_T.csv: time in Modified Julian Days, one
 column per station and layer, '<station>@<depth>' (observations.station_column). The wrapper
-appends each window's rows from the history file, which every window's run overwrites.
+appends each window's rows from the history file, which every window's run overwrites. With
+cfg "surface_output" {"days": [...], "step_min": 60} it also keeps the surface field on those days
+(surface_T.csv, see append_surface), asking Delft3D for map output at that step in their windows.
 
 The members live in OpenDA's work dirs, so ensemble_base holds no copies, and the forcing noise is
 made by OpenDA (openda.py), so the python-engine methods are not implemented.
@@ -18,6 +20,7 @@ import os
 import re
 import glob
 import json
+import math
 import logging
 from datetime import datetime, timezone
 
@@ -34,6 +37,8 @@ MJD_EPOCH  = datetime(1858, 11, 17, tzinfo=timezone.utc)
 LOCALIZATION = "localization.json"     # in the template: the wrapper's map geometry scaling
 DRY_SENTINEL = 1e12                     # a dry column's coordinate: far beyond any radius
 SCALED_ATTR  = "openda_loc_alpha"
+SURFACE       = "surface_output.json"   # in the template: the days whose surface the wrapper keeps
+SURFACE_FIELD = "surface_T.csv"         # a member's surface temperature on those days
 
 
 def find_mdf(folder):
@@ -136,6 +141,63 @@ def append_window(trih_path, csv_path):
         for day, row in zip(days, temp.reshape(len(days), -1)):
             if day > last + 1e-6:               # the CSV keeps 1e-8 d
                 f.write(f"{day:.8f}," + ",".join(f"{v:.4f}" for v in row) + "\n")
+
+
+def _mjd(units):
+    """The MJD day of a netCDF time axis' reference ('seconds since <date>')."""
+    ref = datetime.fromisoformat(units.split("since", 1)[1].strip()[:19]).replace(tzinfo=timezone.utc)
+    return (ref - MJD_EPOCH).total_seconds() / 86400.0
+
+
+def surface_map_step(mdf_text, spans, step_min):
+    """The map output step (minutes) for this window when it overlaps one of `spans` ([start, end]
+    MJD days): `step_min`, or a divisor of it that also hits the mdf's own map times. None outside."""
+    itdate = (reference_date(mdf_text) - MJD_EPOCH).total_seconds() / 86400.0
+    t0 = itdate + float(mdf_value(mdf_text, "Tstart")) / 1440.0
+    t1 = itdate + float(mdf_value(mdf_text, "Tstop")) / 1440.0
+    if not any(s0 < t1 and t0 < s1 for s0, s1 in spans):
+        return None
+    current = int(round(float(mdf_value(mdf_text, "Flmap").split()[1])))
+    return math.gcd(current, int(step_min))
+
+
+def append_surface(trim_path, csv_path, spans):
+    """Append the map file's surface temperature at its times inside `spans` ([start, end] MJD
+    days) to a CSV: time (MJD), then one column per wet cell '<m>_<n>' (1-based). The surface is
+    each cell's topmost layer holding water (layer 1 is the deepest). Only rows after the CSV's last
+    time. Returns the number of rows written."""
+    import netCDF4
+    with netCDF4.Dataset(trim_path) as d:
+        t = d.variables["time"]
+        days = _mjd(t.units) + np.asarray(t[:], dtype=float) / 86400.0
+        keep = [i for i, day in enumerate(days) if any(s0 - 1e-6 <= day <= s1 + 1e-6 for s0, s1 in spans)]
+        if not keep:
+            return 0
+        wet = np.argwhere(np.asarray(d.variables["KCS"][:]) == 1)
+        rows = []
+        for i in keep:
+            r = np.ma.filled(d.variables["R1"][i, 0], np.nan).astype(float)[:, wet[:, 0], wet[:, 1]]
+            r[r <= -999] = np.nan
+            top = r.shape[0] - 1 - np.argmax(np.isfinite(r[::-1]), axis=0)
+            rows.append((days[i], r[top, np.arange(r.shape[1])]))
+    columns = [f"{m + 1}_{n + 1}" for m, n in wet]
+    new, last = not os.path.isfile(csv_path), -np.inf
+    if not new:
+        with open(csv_path) as f:
+            lines = f.read().strip().split("\n")
+        if lines[0].split(",")[1:] != columns:
+            raise ValueError(f"{csv_path}: the wet cells changed between windows")
+        if len(lines) > 1:
+            last = float(lines[-1].split(",", 1)[0])
+    n = 0
+    with open(csv_path, "a", newline="\n") as f:
+        if new:
+            f.write(",".join(["time"] + columns) + "\n")
+        for day, values in rows:
+            if day > last + 1e-6:
+                f.write(f"{day:.8f}," + ",".join(f"{v:.4f}" for v in values) + "\n")
+                n += 1
+    return n
 
 
 def scale_map_geometry(trim_path, alpha, sentinel=DRY_SENTINEL):

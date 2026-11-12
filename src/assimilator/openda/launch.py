@@ -55,7 +55,8 @@ def _reformat_forecast(line, epoch):
 
 def run_oda(oda_exe, oda_file, openda_dir, env, total, progress, epoch):
     """Run oda_run.sh in `openda_dir`, following its log file. Raises if it exits non-zero or if
-    OpenDA dies with a Java exception (oda_run.sh still exits 0 then)."""
+    OpenDA dies with a Java exception or stops the algorithm with an error (oda_run.sh still
+    exits 0 then)."""
     logfile = os.path.join(openda_dir, "openda_logfile.txt")
     if os.path.exists(logfile):
         os.remove(logfile)
@@ -105,6 +106,9 @@ def run_oda(oda_exe, oda_file, openda_dir, env, total, progress, epoch):
                     elif b"OpenDA version" in raw or b"className:" in raw or b"Selected localization method" in raw:
                         logger.info("OpenDA: " + line, extra={"file_only": True})
                     elif b"Exception in thread" in raw or (crash and b"Caused by:" in raw):
+                        crash.append(line)
+                    elif b"Error running algorithm step" in raw or (crash and b"Error message:" in raw):
+                        # OpenDA stops the algorithm but still ends with "Application Done", exit 0
                         crash.append(line)
                     elif b"Application Done" in raw:
                         flush()
