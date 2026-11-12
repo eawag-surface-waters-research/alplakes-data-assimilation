@@ -55,6 +55,9 @@ def run_openda_chain(cfg, model, params, skip_oda=False, max_cycles=None):
         run_openda(run_cfg, model, skip_oda)
         if skip_oda:
             return s
+    if cfg.get("openda_results", "full") == "small":
+        # the runs of this call reused the work dirs; their results are in Results/, cycles/, restart/
+        remove_work_dirs(cfg["openda_dir"], cfg["n_members"], openda_binding(model))
     return cycles[-1][1]
 
 
@@ -123,7 +126,7 @@ def run_openda(cfg, model, skip_oda=False):
                                     openda_dir, model)
     log_run_footer(cfg, skill, n_analysis, None, elapsed, out_csv)
     if cfg.get("openda_results", "full") == "small" and not restart_dir:
-        remove_work_dirs(openda_dir, n_members, binding)
+        remove_work_dirs(openda_dir, n_members, binding)     # a chain: once, after its last run
 
 
 def remove_work_dirs(openda_dir, n_members, binding):

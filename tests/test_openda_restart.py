@@ -138,6 +138,33 @@ def test_chain_runs_from_its_end_in_chunks(tmp_path, monkeypatch):
         engine.run_openda_chain(dict(cfg, start_date="2026-03-20", end_date="2026-03-21"), _Model(), params={})
 
 
+def test_small_chain_removes_the_work_dirs_once_after_its_last_run(tmp_path, monkeypatch):
+    oda = tmp_path / "oda"
+    results = oda / "Results"
+    seen = []
+
+    def run(run_cfg, *a, **k):          # each run finds the work dirs in place (they are reused)
+        seen.append(all((results / f"work{i}").is_dir() for i in range(5)))
+        for i in range(5):
+            (results / f"work{i}").mkdir(parents=True, exist_ok=True)
+            (results / f"work{i}" / "simstrat_wrapper_enkf.log").write_text("log")
+            (results / f"work{i}" / "big.nc").write_text("map")
+        (results / "member1_stations_T.csv").write_text("kept")
+    monkeypatch.setattr(engine, "run_openda", run)
+    monkeypatch.setattr("assimilator.perturbate.perturbate", lambda *a, **k: None)
+
+    cfg = _chain_cfg(tmp_path, "2026-01-01", "2026-01-03", ["2026-01-01 06:00", "2026-01-02 06:00"],
+                     cycle_max_days=1)
+    engine.run_openda_chain(dict(cfg, openda_results="full"), get_model("simstrat"), params={})
+    assert all((results / f"work{i}").is_dir() for i in range(5))              # full: untouched
+    seen.clear()
+    engine.run_openda_chain(dict(cfg, openda_results="small"), get_model("simstrat"), params={})
+    assert seen == [True, True]                                                # kept between runs
+    assert not any(p.name.startswith("work") for p in results.iterdir())       # gone at the end
+    assert (results / "member1_stations_T.csv").read_text() == "kept"
+    assert (oda / "log" / "wrapper_work0.log").read_text() == "log"
+
+
 def test_forcing_is_continuous_when_a_boundary_falls_between_rows(tmp_path):
     """Two runs split at 06:30 (between hourly rows) perturb every row exactly as one run does."""
     assimilator.register_model(ToyModel)
