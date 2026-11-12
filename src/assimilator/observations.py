@@ -12,13 +12,16 @@ or averages rows and never invents one:
       1. filter_seiche   causal trailing mean over one seiche period below THERMO_DEPTH_MIN
       2. select_depths   (optional) the depths nearest a target grid
       3. thin_daily      one profile per day, at a fixed hour or the first in a window
+      4. add_sigma       (optional) an error per value from the measured record's variability
 
 `preprocess` chains them from one config block; with `since` it reprocesses only the tail of a
-growing record, with enough look-back to match a full reprocess.
+growing record, with enough look-back to match a full reprocess. `preprocess_stations` runs it per
+station of a multi-station record.
 
     {"filter":   {"w_seiche_h": 27.3, "thermo_depth_min": 4.0},
      "schedule": {"hour": 6, "max_offset_h": 1.5},          # or {"hour_window": [0, 6]}
-     "depths":   [0.5, 1, 3, ...], "depth_tolerance_m": 0.5}
+     "depths":   [0.5, 1, 3, ...], "depth_tolerance_m": 0.5,
+     "sigma":    {"window_h": 27.3, "floor": 0.1}}
 """
 import logging
 
@@ -341,11 +344,46 @@ def thin_daily(obs, hour=None, hour_window=None, max_offset=1.5, every_days=1):
     return obs[keep].drop(columns="_t")
 
 
+SIGMA_DEFAULTS = {"window_h": 27.3, "floor": 0.1, "min_frac": 0.5}
+
+
+def add_sigma(obs, raw, window_h=27.3, floor=0.1, min_frac=0.5):
+    """`obs` with a SIGMA column: max(floor, std of `raw`'s hourly means over the trailing
+    `window_h` hours ending at each value's hour), after Baracchini et al. (2020, Sect. 2.4). Hours
+    are load_obs's bins, so it reads no record beyond the value's own hour. A window with less
+    than `min_frac` of its hours measured gives the floor."""
+    keys = ([STATION] if has_stations(raw) else []) + ["depth"]
+    n = int(round(window_h))
+    parts = []
+    for key, rows in bin_hourly(raw[keys + ["time", "value"]]).groupby(keys):
+        s = rows.set_index("time")["value"].sort_index().asfreq("1h")
+        std = s.rolling(n, min_periods=max(2, int(min_frac * n))).std()
+        part = pd.DataFrame({"_hour": std.index, "_std": std.values})
+        for k, v in zip(keys, key if isinstance(key, tuple) else (key,)):
+            part[k] = v
+        parts.append(part)
+    out = obs.drop(columns=[SIGMA], errors="ignore").copy()
+    out["_hour"] = (pd.to_datetime(out["time"], utc=True, format="ISO8601")
+                    + pd.Timedelta(minutes=30)).dt.floor("1h")
+    if parts:
+        out = out.merge(pd.concat(parts), on=keys + ["_hour"], how="left")
+    else:
+        out["_std"] = np.nan
+    out[SIGMA] = np.maximum(floor, out["_std"].fillna(floor))
+    return out.drop(columns=["_hour", "_std"])
+
+
+def sigma_params(block):
+    return {**SIGMA_DEFAULTS, **{k: v for k, v in (block or {}).items() if k in SIGMA_DEFAULTS}}
+
+
 def lookback(cfg):
     """Record needed before `since` for preprocess(cfg, since) to match a full reprocess."""
-    if cfg.get("filter"):
-        return filter_lookback(filter_params(cfg["filter"]))
-    return pd.Timedelta(days=1)
+    need = filter_lookback(filter_params(cfg["filter"])) if cfg.get("filter") else pd.Timedelta(days=1)
+    if cfg.get("sigma") is not None:           # {} = the defaults
+        need = max(need, pd.Timedelta(hours=sigma_params(cfg["sigma"])["window_h"] + 1)
+                   + pd.Timedelta(days=1))
+    return need
 
 
 def preprocess(raw, cfg, since=None):
@@ -369,6 +407,7 @@ def preprocess(raw, cfg, since=None):
     if obs.empty:
         return obs.reset_index(drop=True)
 
+    measured = obs                  # sigma: the variability of the record as measured, unfiltered
     if cfg.get("filter"):
         obs, _ = filter_seiche(obs, filter_params(cfg["filter"]), check_rate=since is None)
     if cfg.get("depths"):
@@ -388,5 +427,19 @@ def preprocess(raw, cfg, since=None):
             # the thinning assigns a row to the day of its nearest hour, so cut on the same binning
             t = (t + pd.Timedelta(minutes=30)).dt.floor("1h")
         obs = obs[t >= since]
-    return (obs[["time", "depth", "value"]]
-            .sort_values(["time", "depth"], kind="stable").reset_index(drop=True))
+    cols = ["time", "depth", "value"]
+    if cfg.get("sigma") is not None:           # {} = the defaults
+        p = sigma_params(cfg["sigma"])
+        obs = add_sigma(obs[cols], measured, p["window_h"], p["floor"], p["min_frac"])
+        cols.append(SIGMA)
+    return obs[cols].sort_values(["time", "depth"], kind="stable").reset_index(drop=True)
+
+
+def preprocess_stations(raw, cfg, since=None):
+    """preprocess per station of a record with a STATION column (or the whole record without one)."""
+    if not has_stations(raw):
+        return preprocess(raw, cfg, since)
+    parts = [preprocess(rows, cfg, since).assign(**{STATION: s})
+             for s, rows in raw.groupby(STATION, sort=True)]
+    out = pd.concat(parts, ignore_index=True)
+    return out[[STATION] + [c for c in out.columns if c != STATION]]

@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from assimilator.observations import (filter_seiche, filter_params, select_depths, thin_daily,
-                                      preprocess, lookback)
+                                      preprocess, lookback, add_sigma, preprocess_stations)
 
 
 def _raw(days=6, every_min=10, depths=(1.0, 5.0, 10.0), seed=0):
@@ -105,6 +105,50 @@ def test_tail_reprocessing_matches_a_full_reprocess():
         assert (tail["depth"].values == exp["depth"].values).all()
         # the box filter uses running sums, so float rounding depends on the chunk start
         np.testing.assert_allclose(tail["value"].values, exp["value"].values, rtol=0, atol=1e-9)
+
+
+def _hourly_ramp(hours, depth=1.0):
+    """Six readings per hour, each hour's value its hour index: hourly means 0, 1, 2, ..."""
+    t = pd.date_range("2025-03-01", periods=hours * 6, freq="10min", tz="UTC")
+    return pd.DataFrame({"time": t, "depth": depth, "value": np.repeat(np.arange(hours), 6) * 1.0})
+
+
+def test_add_sigma_is_the_trailing_std_of_hourly_means_with_a_floor():
+    raw = _hourly_ramp(48)
+    obs = pd.DataFrame({"time": pd.to_datetime(["2025-03-02T06:00", "2025-03-01T05:00"], utc=True),
+                        "depth": 1.0, "value": 0.0})
+    out = add_sigma(obs, raw, window_h=27.3, floor=0.1)
+    # 27 consecutive integers (hours 4..30): std sqrt(27 * 28 / 12)
+    assert out["sigma"].iloc[0] == pytest.approx(np.sqrt(27 * 28 / 12))
+    # 6 measured hours of a 27 h window (< half): the floor
+    assert out["sigma"].iloc[1] == 0.1
+    flat = raw.assign(value=5.0)
+    assert (add_sigma(obs, flat)["sigma"] == 0.1).all()
+
+
+def test_preprocess_sigma_block_and_tail_reprocessing():
+    cfg = {**CFG, "sigma": {"window_h": 24}}
+    raw = _raw(days=10)
+    full = preprocess(raw, cfg)
+    assert list(full.columns) == ["time", "depth", "value", "sigma"] and (full["sigma"] >= 0.1).all()
+    # the 12 h seiche at 5 and 10 m is in the measured record, so in sigma, though filtered out of value
+    deep = full[(full.depth == 10.0) & (full.time >= "2025-07-03")]["sigma"]
+    assert (deep > 0.4).all()
+    since = pd.Timestamp("2025-07-07", tz="UTC")
+    tail = preprocess(raw[raw.time >= since - lookback(cfg)], cfg, since=since)
+    exp = full[full["time"] >= since].reset_index(drop=True)
+    np.testing.assert_allclose(tail["sigma"].values, exp["sigma"].values, rtol=0, atol=1e-9)
+
+
+def test_preprocess_stations_runs_each_station_on_its_own_record():
+    noisy = _raw(days=3, depths=(10.0,)).assign(station="A")
+    flat = noisy.assign(station="B", value=5.0)
+    out = preprocess_stations(pd.concat([noisy, flat]), {"schedule": {"hour": 6}, "sigma": {}})
+    assert list(out.columns) == ["station", "time", "depth", "value", "sigma"]
+    assert set(out["station"]) == {"A", "B"}
+    later = out["time"] >= pd.Timestamp("2025-07-02", tz="UTC")
+    assert (out[later & (out.station == "A")]["sigma"] > 0.4).all()
+    assert (out[out.station == "B"]["sigma"] == 0.1).all()
 
 
 def test_fit_sigma_seasonal_and_annual():

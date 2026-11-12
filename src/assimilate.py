@@ -112,7 +112,7 @@ def _window(s):
 
 
 def cmd_preprocess(cli):
-    from assimilator.observations import preprocess
+    from assimilator.observations import preprocess_stations
     _setup_logging(verbose=cli.verbose)
     cfg = _load_json(cli.config) if cli.config else {}
     if cli.w_seiche is not None:
@@ -124,7 +124,7 @@ def cmd_preprocess(cli):
                            else {"hour": cli.hour, "max_offset_h": cli.max_offset})
     if cli.depths:
         cfg["depths"] = _floats(cli.depths)
-    out = preprocess(_read_csv_obs(cli.raw), cfg)
+    out = preprocess_stations(_read_csv_obs(cli.raw), cfg)
     out.to_csv(cli.output, index=False)
     logger.info(f"{len(out)} rows, {out['time'].nunique()} instants, {out['depth'].nunique()} depths "
                 f"-> {cli.output}")
@@ -210,7 +210,7 @@ def main(argv=None):
     p = sub.add_parser("preprocess", help="raw observations -> assimilated series")
     p.add_argument("raw", help="raw sub-daily CSV (time, depth, value)")
     p.add_argument("-o", "--output", required=True)
-    p.add_argument("--config", help="JSON with an observation-processing block (filter/schedule/depths)")
+    p.add_argument("--config", help="JSON with an observation-processing block (filter/schedule/depths/sigma)")
     p.add_argument("--w-seiche", type=float, help="filter window, hours (enables the filter)")
     p.add_argument("--thermo-depth-min", type=float, default=4.0)
     p.add_argument("--no-filter", action="store_true")
