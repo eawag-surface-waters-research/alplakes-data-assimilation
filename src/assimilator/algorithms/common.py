@@ -4,7 +4,8 @@ import time
 import logging
 
 from ..config import resolve_max_workers
-from ..observations import load_obs, filter_obs_to_model_depths, log_obs_summary, obs_window_boundaries
+from ..observations import (load_obs, filter_obs_to_model_depths, log_obs_summary, obs_window_boundaries,
+                            refuse_sigma)
 from ..report import make_progress
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ def run_observations(args, model):
     """The observations the run assimilates: the obs file, binned to the hour, at the depths the
     model outputs."""
     obs = load_obs(args["obs_file"])
+    refuse_sigma(obs, args["obs_file"])
     obs = filter_obs_to_model_depths(obs, model.model_output_depths(args["ensemble_base"]))
     log_obs_summary(obs, args["obs_file"])
     return obs

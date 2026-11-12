@@ -19,7 +19,7 @@ import json
 import logging
 
 from ..config import utc
-from ..observations import load_obs
+from ..observations import load_obs, refuse_sigma
 from ..report import display_path
 from ..sigma import SEASONS, season_of, sigma_obs_spec, should_season_split, sigma_obs_for_series
 from .binding import OpenDABinding
@@ -205,6 +205,7 @@ def build_observations(cfg, openda_dir, model_inputs, binding, season_split=Fals
     if not os.path.isfile(cfg["obs_file"]):
         raise FileNotFoundError(f"observation source not found: {cfg['obs_file']} (set 'obs_file')")
     obs = load_obs(cfg["obs_file"]).dropna(subset=["value"])
+    refuse_sigma(obs, cfg["obs_file"])
     obs = obs[(obs["time"] > utc(cfg["start_date"])) & (obs["time"] <= utc(cfg["end_date"]))]
 
     days   = obs.groupby("depth")["time"].agg(lambda t: t.dt.floor("D").nunique())

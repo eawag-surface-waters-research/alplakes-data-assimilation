@@ -2,7 +2,8 @@
 
 Loading (used by the engines): a (time, depth, value) CSV binned to the hour, and the
 assimilation windows its observation times define. An optional `station` column places each
-reading at a station of a 3D model; a 1D model's observations have none.
+reading at a station of a 3D model; a 1D model's observations have none. An optional `sigma`
+column gives each observation its own error (Delft3D only so far; the others refuse it).
 
 Preprocessing (used by the host before a run), each step a pure DataFrame transform that selects
 or averages rows and never invents one:
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 
 STATION = "station"
+SIGMA   = "sigma"           # optional: the observation's own error (degC)
 
 
 def has_stations(obs):
@@ -48,14 +50,26 @@ def station_columns(columns, station):
     return [i for _, i in found], np.array([d for d, _ in found])
 
 
+def has_sigma(obs):
+    """Whether the observations carry their own error (a SIGMA column, Delft3D only so far)."""
+    return SIGMA in obs.columns
+
+
+def refuse_sigma(obs, path):
+    if has_sigma(obs):
+        raise ValueError(f"{path}: a '{SIGMA}' column (an error per observation) is supported for "
+                         f"Delft3D only; remove it, the run takes sigma_obs")
+
+
 def bin_hourly(obs):
-    """One mean value per ([station,] depth, hour), the hour centred on its label: [HH-30min, HH+30min)."""
+    """One mean value per ([station,] depth, hour), the hour centred on its label: [HH-30min, HH+30min).
+    A SIGMA column is averaged the same way."""
     obs = obs.copy()
     # ISO8601: the CSVs mix whole and fractional seconds, which a format inferred from row 0 rejects.
     obs["time"] = pd.to_datetime(obs["time"], utc=True, format="ISO8601")
     obs["time"] = (obs["time"] + pd.Timedelta(minutes=30)).dt.floor("1h")
     keys = ([STATION] if has_stations(obs) else []) + ["depth", "time"]
-    return obs.groupby(keys)["value"].mean().reset_index()
+    return obs.groupby(keys)[["value"] + ([SIGMA] if has_sigma(obs) else [])].mean().reset_index()
 
 
 def load_obs(obs_path):

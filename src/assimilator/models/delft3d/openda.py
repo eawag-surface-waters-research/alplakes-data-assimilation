@@ -35,14 +35,17 @@ import hashlib
 import logging
 from datetime import timedelta
 
+import numpy as np
+
 from ...config import utc
-from ...observations import load_obs, STATION
+from ...observations import load_obs, has_sigma, STATION, SIGMA
 from ...openda.binding import OpenDABinding
 from ...openda.config import write
 from ...report import display_path
 from ...sigma import sigma_obs_spec, should_season_split
-from .model import (WARM_START, TRAJECTORY, MJD_EPOCH, LOCALIZATION, DRY_SENTINEL, find_mdf, runid, mdf_value,
-                    reference_date, grid_size, load_stations, layer_depths, nearest_layer, cell_centres)
+from .model import (WARM_START, TRAJECTORY, MJD_EPOCH, LOCALIZATION, DRY_SENTINEL, SURFACE, find_mdf, runid,
+                    mdf_value, reference_date, grid_size, load_stations, layer_depths, nearest_layer,
+                    cell_centres)
 
 logger = logging.getLogger(__name__)
 
@@ -212,6 +215,43 @@ def check_localization(cfg):
     return {"horizontal_m": h, "vertical_m": v, "alpha": h / v}
 
 
+def series_sigma(rows, sid, sigma_obs):
+    """A series' observation error in this run. OpenDA's NOOS observer takes one per series, so
+    the SIGMA column's values in the run (one per series in a daily chain: an error per value) are
+    combined as their root mean square, with a warning if they differ; sigma_obs without the column."""
+    if not has_sigma(rows):
+        return sigma_obs
+    s = rows[SIGMA].to_numpy(dtype=float)
+    if np.isnan(s).any() or (s <= 0).any():
+        raise ValueError(f"{sid}: the '{SIGMA}' column needs a positive value on every row")
+    if len(s) > 1 and np.ptp(s) > 1e-9:
+        logger.warning(f"[adapter] {sid}: {len(s)} observations with different sigma ({s.min():.2f}-"
+                       f"{s.max():.2f}) in one run, OpenDA takes one per series: their RMS "
+                       f"{np.sqrt(np.mean(s ** 2)):.2f}. A daily chain keeps one per value")
+    return float(np.sqrt(np.mean(s ** 2)))
+
+
+def surface_spans(cfg, start, end):
+    """cfg "surface_output" {"days": ["YYYY-MM-DD", ...], "step_min": 60} -> {"spans": [[start, end]
+    MJD days], "step_min"} for the wrapper, or None. Each day is 00:00 to the next 00:00 UTC."""
+    block = cfg.get("surface_output")
+    if not block:
+        return None
+    step = int(block.get("step_min", 60))
+    if step <= 0 or not block.get("days"):
+        raise ValueError("surface_output: give 'days' (a list of dates) and a positive 'step_min'")
+    spans = []
+    for day in block["days"]:
+        d0 = utc(day)
+        if d0 != d0.replace(hour=0, minute=0, second=0, microsecond=0):
+            raise ValueError(f"surface_output: {day!r} is not a date")
+        if not (start < d0 + timedelta(days=1) and d0 < end):
+            continue                    # another run's day (a restart chain runs one day at a time)
+        spans.append([(d0 - MJD_EPOCH).total_seconds() / 86400.0,
+                      (d0 + timedelta(days=1) - MJD_EPOCH).total_seconds() / 86400.0])
+    return {"spans": spans, "step_min": step} if spans else None
+
+
 def wind_grid(path):
     """The x and y cell centres of a meteo_on_equidistant_grid file, in OpenDA's 'a,b,...,z' form."""
     head = {}
@@ -230,6 +270,10 @@ def wind_grid(path):
     def axis(a0, d, n):
         return f"{a0:.1f},{a0 + d:.1f},...,{a0 + d * (n - 1):.1f}"
     return axis(x0, dx, nx), axis(y0, dy, ny)
+
+
+# mdf inputs whose times count from Itdate (the meteo grids carry their own reference date)
+ITDATE_RELATIVE = ("Filbct", "Filbcc", "Fildis", "Filtmp", "Fileva")
 
 
 def _set_mdf(text, key, value):
@@ -277,7 +321,7 @@ class Delft3DOpenDA(OpenDABinding):
         alpha = localization["alpha"] if localization else 1.0
         stoch_dir = os.path.join(openda_dir, "stochObserver")
         os.makedirs(stoch_dir, exist_ok=True)
-        series = []
+        series, sigma_obs = [], float(sigma_obs_spec(cfg))
         for (station, depth), rows in obs.groupby([STATION, "depth"]):
             sid, layer = series_id(station, depth), nearest_layer(layers, depth)
             x, y = centres[station]
@@ -286,16 +330,20 @@ class Delft3DOpenDA(OpenDABinding):
                 f.write(_NOO_HEADER.format(sid=sid, x=x, y=y, z=-layers[layer - 1] * alpha))
                 for t, v in zip(rows["time"], rows["value"]):
                     f.write(f"{t:{NOOS_TIME}}   {v:.4f}\n")
-            series.append([sid, station, float(depth), layer])
+            series.append([sid, station, float(depth), layer, series_sigma(rows, sid, sigma_obs)])
         # map output at every analysis time: OpenDA reads the state from the map file at the window end
         offsets = [int((t - start).total_seconds() // 60) for t in sorted(set(obs["time"]))]
         step = math.gcd(*offsets, int((end - start).total_seconds() // 60))
         logger.info(f"[adapter] observations: {display_path(cfg['obs_file'])} -> stochObserver/  "
                     f"({len(series)} series at {obs[STATION].nunique()} stations, "
                     f"{obs['time'].nunique()} observation times)")
-        return {"series": series, "obs_std": float(sigma_obs_spec(cfg)),
+        if has_sigma(obs):
+            logger.info(f"[adapter] observation errors from the '{SIGMA}' column: "
+                        + ", ".join(f"{sid} {s:.2f}" for sid, *_, s in series))
+        return {"series": series, "obs_std": sigma_obs,
                 "cells": {s: list(c) for s, c in cells.items()}, "map_step_min": step,
-                "n_times": int(obs["time"].nunique()), "localization": localization}
+                "n_times": int(obs["time"].nunique()), "localization": localization,
+                "surface": surface_spans(cfg, start, end)}
 
     def algorithm_extra(self, plan):
         loc = plan.get("localization")
@@ -321,13 +369,20 @@ class Delft3DOpenDA(OpenDABinding):
                         f"{loc['vertical_m']:g} m vertically (layer depths x {loc['alpha']:g})")
         elif os.path.exists(os.path.join(template_dir, LOCALIZATION)):
             os.remove(os.path.join(template_dir, LOCALIZATION))     # a reused template's
+        surface = plan.get("surface")
+        if surface:
+            write(os.path.join(template_dir, SURFACE), json.dumps(surface) + "\n")
+            logger.info(f"[adapter] surface output: {len(surface['spans'])} day(s), every "
+                        f"{surface['step_min']} min -> Results/member<k>_surface_T.csv")
+        elif os.path.exists(os.path.join(template_dir, SURFACE)):
+            os.remove(os.path.join(template_dir, SURFACE))
 
         series = plan["series"]
         predictors = "\n".join(f'\t\t\t<vector id="{sid}.temperature" />' for sid, *_ in series)
         # OpenDA's history-file element ids count the layers from 0 (lay-0 is layer 1): checked
         # against the members' trajectories, lay-N reads layer N+1
         outputs = "\n".join(f'\t\t<vector id="{sid}.temperature" ioObjectId="trih-file" '
-                            f'elementId="{station}.GRO.lay-{layer - 1}" />' for sid, station, _, layer in series)
+                            f'elementId="{station}.GRO.lay-{layer - 1}" />' for sid, station, _, layer, _ in series)
         noise_items = "\n".join(
             f'\t\t\t\t\t<exchangeItem id="{var}_noise">\n\t\t\t\t\t\t<modelExchangeItem id="{var}" />\n'
             f'\t\t\t\t\t</exchangeItem>' for var in noise["variables"])
@@ -343,15 +398,24 @@ class Delft3DOpenDA(OpenDABinding):
         write(os.path.join(stoch_dir, "noiseModelConfig.gen.xml"),
               self._noise_config(template_dir, mdf_text, noise, start, end))
         write(os.path.join(openda_dir, "stochObserver", self.observer_config), _NOOS_OBSERVER.format(rows="\n".join(
-            f'\t<timeSeries status="use" standardDeviation="{plan["obs_std"]:g}" '
+            f'\t<timeSeries status="use" standardDeviation="{std:.4g}" '
             f'minDateTime="{start:{NOOS_TIME}}" maxDateTime="{end:{NOOS_TIME}}">{sid}.noo</timeSeries>'
-            for sid, *_ in series)))
+            for sid, *_, std in series)))
 
     def _render_mdf(self, template_dir, plan, start, end):
         """The run's times in the template mdf, and its Wstres line moved to wstres.line."""
         path = find_mdf(template_dir)
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read().replace("\r\n", "\n")
+        # Delft3D writes its output times as float32 seconds after Itdate: 17 years after it they
+        # resolve only 64 s, and an analysis time OpenDA cannot find stops the run. Itdate moves to
+        # the run's first day, unless an input series counts its times from Itdate.
+        relative = [k for k in ITDATE_RELATIVE if mdf_value(text, k)]
+        if relative:
+            logger.warning(f"[adapter] the mdf keeps Itdate {mdf_value(text, 'Itdate')}: {', '.join(relative)} "
+                           f"count from it. Output times far after Itdate lose precision (float32)")
+        else:
+            text = _set_mdf(text, "Itdate", f"#{start:%Y-%m-%d}#")
         itdate = reference_date(text)
 
         def minutes(t):

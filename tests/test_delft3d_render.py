@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 import assimilator
-from assimilator.models.delft3d.model import scale_map_geometry
+from assimilator.models.delft3d.model import scale_map_geometry, surface_map_step, append_surface
 
 MDF = """Ident  = #Delft3D-FLOW 3.59.01.57433#
 MNKmax = 10 8 3
@@ -131,9 +131,11 @@ def test_delft3d_openda_files(tmp_path):
     assert "<x>1000.0,1500.0,...,2500.0</x>" in noise and "<y>2000.0,2500.0,...,3000.0</y>" in noise
     assert 'standardDeviation="1.1"' in noise and 'horizontalCorrelationScale="5000"' in noise
 
-    # the mdf: the run's times in minutes after Itdate, maps every 6 h, Wstres kept aside
+    # the mdf: Itdate moved to the run's first day (float32 output times stay precise), the run's
+    # times in minutes after it, maps every 6 h, Wstres kept aside
     mdf = (tmpl / "Run.mdf").read_text()
-    t0, t1 = 279 * 1440, 280 * 1440                      # 2024-10-06 and -07 after 2024-01-01
+    t0, t1 = 0, 1440
+    assert "Itdate = #2024-10-06#" in mdf
     assert f"Tstart = {t0:.7e}" in mdf and f"Tstop  = {t1:.7e}" in mdf
     assert f"Flmap  = {t0:.7e} 360 {t1:.7e}" in mdf and "Flrst  = 360" in mdf and f"Flhis  = {t0:.7e} 30 {t1:.7e}" in mdf
     assert "Wstres" not in mdf and "\r" not in mdf
@@ -230,6 +232,93 @@ def test_scale_map_geometry(tmp_path):
         assert d["YZ"][0, 1] == 2000
     with pytest.raises(RuntimeError, match="already scaled"):
         scale_map_geometry(trim, 100.0)
+
+
+def test_delft3d_sigma_column(tmp_path, caplog):
+    """A 'sigma' column gives each series its own error; several in one run -> their RMS, warned."""
+    rows = [("North", "2024-10-06T06:00", 1.1, 17.5, 0.3), ("South", "2024-10-06T12:00", 4.0, 15.0, 2.0),
+            ("South", "2024-10-07T00:00", 4.0, 15.2, 1.0)]
+    cfg = _setup(tmp_path, [r[:4] for r in rows])
+    pd.DataFrame(rows, columns=["station", "time", "depth", "value", "sigma"]).to_csv(cfg["obs_file"], index=False)
+    assimilator.run(cfg, skip_oda=True)
+    noos = (tmp_path / "openda_delft3d_fake_enkf" / "stochObserver" / "noosObservations.xml").read_text()
+    assert 'standardDeviation="0.3"' in noos and "North_1.1m.noo" in noos
+    assert f'standardDeviation="{np.sqrt(2.5):.4g}"' in noos            # South: RMS of 2 and 1
+    assert "different sigma" in caplog.text
+
+
+def test_simstrat_refuses_the_sigma_column(tmp_path):
+    from assimilator.observations import load_obs, refuse_sigma
+    path = tmp_path / "obs.csv"
+    path.write_text("time,depth,value,sigma\n2024-10-06T06:00,1.0,17.5,0.3\n")
+    with pytest.raises(ValueError, match="Delft3D only"):
+        refuse_sigma(load_obs(path), path)
+
+
+def test_delft3d_keeps_itdate_for_relative_series(tmp_path):
+    """A boundary or discharge series counts from Itdate: then Itdate stays."""
+    cfg = _setup(tmp_path, OBS)
+    mdf = tmp_path / "inputs" / "Run.mdf"
+    mdf.write_text(mdf.read_text() + "Fildis = #run.dis#\n")
+    assimilator.run(cfg, skip_oda=True)
+    out = (tmp_path / "openda_delft3d_fake_enkf" / "stochModel" / "template" / "Run.mdf").read_text()
+    assert "Itdate = #2024-01-01#" in out and f"Tstart = {279 * 1440:.7e}" in out
+
+
+def test_openda_algorithm_error_fails_the_run(tmp_path, monkeypatch):
+    """OpenDA logs an algorithm error yet ends with 'Application Done' and exit 0: the run fails."""
+    from assimilator.openda import launch
+    log = tmp_path / "openda_logfile.txt"
+    script = tmp_path / "oda_run.sh"
+    script.write_text("#!/bin/sh\nprintf 'Error running algorithm step.\\nError message: No computed values XX "
+                      "available for A.temperature\\nApplication Done\\n' > openda_logfile.txt\n")
+    script.chmod(0o755)
+    with pytest.raises(RuntimeError, match="Error running algorithm step"):
+        launch.run_oda(str(script), "run.oda", str(tmp_path), dict(__import__("os").environ), 1, False, None)
+    assert log.is_file()
+
+
+def test_surface_output(tmp_path):
+    """surface_output: the days go to the template; a window over one gets hourly maps, and the
+    surface (topmost wet layer) at that day's map times is appended once per time."""
+    import netCDF4
+    cfg = dict(_setup(tmp_path, OBS), surface_output={"days": ["2024-10-06"]})
+    assimilator.run(cfg, skip_oda=True)
+    surface = json.loads((tmp_path / "openda_delft3d_fake_enkf" / "stochModel" / "template" /
+                          "surface_output.json").read_text())
+    mjd = 60589.0                                                   # 2024-10-06
+    assert surface == {"spans": [[mjd, mjd + 1]], "step_min": 60}
+    # another run's day (a restart chain runs one day at a time): no surface output in this one
+    assimilator.run(dict(cfg, surface_output={"days": ["2024-10-09"]}), skip_oda=True)
+    assert not (tmp_path / "openda_delft3d_fake_enkf" / "stochModel" / "template" / "surface_output.json").exists()
+
+    # the window 2024-10-05 18:00 -> 10-06 06:00 (Itdate 2024-10-05) overlaps the day, a later one not
+    mdf = MDF.replace("2024-01-01", "2024-10-05").replace("Tstart = 0.0000000e+00", "Tstart = 1080") \
+             .replace("Tstop  = 1.0000000e+03", "Tstop  = 1800")
+    assert surface_map_step(mdf, surface["spans"], 60) == 60
+    assert surface_map_step(mdf.replace("Tstart = 1080", "Tstart = 2880").replace("Tstop  = 1800", "Tstop  = 3000"),
+                            surface["spans"], 60) is None
+
+    # map file: 3 times (05 23:00, 06 00:00, 06 01:00), layers 1 (deep) .. 3 (top); cell (1, 2) dry,
+    # cell (2, 1) has no water in the top layer
+    trim, csv = tmp_path / "trim-Run.nc", tmp_path / "surface_T.csv"
+    r1 = np.zeros((3, 1, 3, 2, 2))
+    r1[:, 0, 0], r1[:, 0, 1] = 5.0, 10.0
+    r1[:, 0, 2] = np.arange(3)[:, None, None] + 20.0
+    r1[:, 0, 2, 1, 0] = -999.0
+    with netCDF4.Dataset(trim, "w") as d:
+        for dim, n in (("time", None), ("LSTSCI", 1), ("KMAXOUT_RESTR", 3), ("M", 2), ("N", 2)):
+            d.createDimension(dim, n)
+        t = d.createVariable("time", "f8", ("time",))
+        t.units = "seconds since 2024-10-05 00:00:00"
+        t[:] = np.array([23, 24, 25]) * 3600.0
+        d.createVariable("R1", "f4", ("time", "LSTSCI", "KMAXOUT_RESTR", "M", "N"))[:] = r1
+        d.createVariable("KCS", "i4", ("M", "N"))[:] = [[1, 0], [1, 1]]
+    assert append_surface(trim, csv, surface["spans"]) == 2
+    assert append_surface(trim, csv, surface["spans"]) == 0          # the times are already in
+    rows = csv.read_text().splitlines()
+    assert rows[0] == "time,1_1,2_1,2_2"
+    assert rows[1] == f"{mjd:.8f},21.0000,10.0000,21.0000"
 
 
 def test_delft3d_refuses_the_python_engine(tmp_path):
