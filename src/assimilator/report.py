@@ -27,13 +27,23 @@ def make_progress(total, enabled, desc=None):
     return tqdm(total=total, desc=desc, unit="day", dynamic_ncols=True, leave=True)
 
 
+def _sigma_label(cfg):
+    """cfg's sigma_obs, or a note that the obs file carries its own 'sigma' column."""
+    try:
+        with open(cfg["obs_file"]) as f:
+            columns = [c.strip() for c in f.readline().split(",")]
+    except (OSError, KeyError):
+        columns = []
+    return "from obs file ('sigma' column)" if "sigma" in columns else cfg.get("sigma_obs")
+
+
 def log_run_header(cfg):
     engine = cfg.get("engine", "python")
     logger.info(f"=== RUN | engine={engine} algo={cfg.get('algorithm')} "
                 f"model={cfg.get('model')} lake={cfg.get('lake')} ===")
     logger.info(f"      window={cfg.get('start_date')}..{cfg.get('end_date')}  "
                 f"n_members={cfg.get('n_members')}")
-    knobs = [f"sigma_obs={cfg.get('sigma_obs')}"]
+    knobs = [f"sigma_obs={_sigma_label(cfg)}"]
     if engine == "python" and cfg.get("inflation") is not None:
         knobs.append(f"inflation={cfg.get('inflation')}")
     knobs += [f"sigma_scale={cfg.get('sigma_scale', 1.0)}", f"rng_seed={cfg.get('rng_seed', 42)}"]
