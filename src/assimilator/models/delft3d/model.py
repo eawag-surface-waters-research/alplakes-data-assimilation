@@ -121,6 +121,25 @@ def nearest_layer(depths, depth):
     return min(range(len(depths)), key=lambda i: abs(depths[i] - depth)) + 1
 
 
+def history_record(path, series):
+    """A history file at observed (station, depth) pairs: rows station, depth (the observed one),
+    time (UTC), value at the station's layer nearest that depth. A model run's record for
+    observations.add_sigma (Baracchini et al. 2020: the variability of a preliminary model run)."""
+    import pandas as pd
+    days, names, depths, temp = read_trih(path)
+    time = pd.to_datetime(days, unit="D", origin=pd.Timestamp(MJD_EPOCH.replace(tzinfo=None))).tz_localize("UTC")
+    parts = []
+    for station, depth in series:
+        if station not in names:
+            logger.warning(f"[sigma] station {station} not in {os.path.basename(path)}: no model record")
+            continue
+        k = nearest_layer(list(depths), depth) - 1
+        parts.append(pd.DataFrame({"station": station, "depth": float(depth), "time": time,
+                                   "value": temp[:, names.index(station), k]}))
+    out = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["station", "depth", "time", "value"])
+    return out.dropna(subset=["value"]).reset_index(drop=True)
+
+
 def append_window(trih_path, csv_path):
     """Append a window's history to a member's trajectory: the rows after its last time (the
     window's first row repeats the previous window's last time)."""

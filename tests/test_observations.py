@@ -126,6 +126,27 @@ def test_add_sigma_is_the_trailing_std_of_hourly_means_with_a_floor():
     assert (add_sigma(obs, flat)["sigma"] == 0.1).all()
 
 
+def test_add_sigma_from_a_three_hourly_record():
+    """A model's output every 3 h: 9 samples in a 27 h window are enough, not the floor."""
+    raw = _hourly_ramp(48)
+    coarse = raw[raw.time.dt.hour % 3 == 0]
+    coarse = coarse[coarse.time.dt.minute == 0]
+    obs = pd.DataFrame({"time": pd.to_datetime(["2025-03-02T06:00"], utc=True), "depth": 1.0, "value": 0.0})
+    sigma = add_sigma(obs, coarse, window_h=27.3, floor=0.1)["sigma"].iloc[0]
+    # hours 6, 9, ..., 30 in the 27 h window ending at hour 30: std of 6..30 step 3
+    assert sigma == pytest.approx(np.std(np.arange(6, 31, 3), ddof=1))
+
+
+def test_preprocess_sigma_from_a_model_record_instead_of_the_measured_one():
+    measured = _raw(days=4, depths=(10.0,))                      # a 12 h seiche of 0.8 degC
+    model = measured.assign(value=7.0)                           # a calm model
+    cfg = {"schedule": {"hour": 6}, "sigma": {}}
+    assert (preprocess(measured, cfg)["sigma"].iloc[1:] > 0.4).all()
+    assert (preprocess(measured, cfg, variability=model)["sigma"] == 0.1).all()
+    out = preprocess(model, cfg, variability=measured)           # and the other way round
+    assert (out["sigma"].iloc[1:] > 0.4).all() and (out["value"] == 7.0).all()
+
+
 def test_preprocess_sigma_block_and_tail_reprocessing():
     cfg = {**CFG, "sigma": {"window_h": 24}}
     raw = _raw(days=10)

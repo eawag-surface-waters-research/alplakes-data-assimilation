@@ -350,14 +350,18 @@ SIGMA_DEFAULTS = {"window_h": 27.3, "floor": 0.1, "min_frac": 0.5}
 def add_sigma(obs, raw, window_h=27.3, floor=0.1, min_frac=0.5):
     """`obs` with a SIGMA column: max(floor, std of `raw`'s hourly means over the trailing
     `window_h` hours ending at each value's hour), after Baracchini et al. (2020, Sect. 2.4). Hours
-    are load_obs's bins, so it reads no record beyond the value's own hour. A window with less
-    than `min_frac` of its hours measured gives the floor."""
+    are load_obs's bins, so it reads no record beyond the value's own hour. `raw` is the measured
+    record, or a model's (Baracchini et al. take a preliminary model run), also at a coarser
+    spacing. A window holding less than `min_frac` of the samples it can hold at the record's
+    spacing gives the floor."""
     keys = ([STATION] if has_stations(raw) else []) + ["depth"]
     n = int(round(window_h))
     parts = []
     for key, rows in bin_hourly(raw[keys + ["time", "value"]]).groupby(keys):
-        s = rows.set_index("time")["value"].sort_index().asfreq("1h")
-        std = s.rolling(n, min_periods=max(2, int(min_frac * n))).std()
+        s = rows.set_index("time")["value"].sort_index()
+        step_h = max(1.0, s.index.to_series().diff().median() / pd.Timedelta(hours=1)) if len(s) > 1 else 1.0
+        s = s.asfreq("1h")
+        std = s.rolling(n, min_periods=max(2, int(min_frac * n / step_h))).std()
         part = pd.DataFrame({"_hour": std.index, "_std": std.values})
         for k, v in zip(keys, key if isinstance(key, tuple) else (key,)):
             part[k] = v
@@ -386,14 +390,15 @@ def lookback(cfg):
     return need
 
 
-def preprocess(raw, cfg, since=None):
+def preprocess(raw, cfg, since=None, variability=None):
     """raw (time, depth, value) -> the assimilated series, per the config block (module docstring).
 
     With `since` (a tz-aware timestamp at a day boundary), only rows at or after `since` are
     returned, computed from `raw` rows at or after since - lookback(cfg): identical to the
     corresponding rows of a full reprocess, so a host can append each day's tail to a stored
     series. In that mode missing depth-grid targets warn instead of raising. One profile only:
-    preprocess each station on its own."""
+    preprocess each station on its own. `variability`: a model record (time, depth, value) at the
+    observed depths, for the "sigma" block instead of the measured record."""
     if has_stations(raw) and raw[STATION].nunique(dropna=False) > 1:
         raise ValueError("preprocess takes one station at a time; split the record by 'station' "
                          "and add the column back afterwards")
@@ -407,7 +412,12 @@ def preprocess(raw, cfg, since=None):
     if obs.empty:
         return obs.reset_index(drop=True)
 
-    measured = obs                  # sigma: the variability of the record as measured, unfiltered
+    measured = obs                  # sigma: the variability of the record as measured, unfiltered,
+    if variability is not None:     # or of a model's
+        measured = variability[["time", "depth", "value"]].copy()
+        measured["time"] = pd.to_datetime(measured["time"], utc=True, format="ISO8601")
+        if since is not None:
+            measured = measured[measured["time"] >= since - lookback(cfg)]
     if cfg.get("filter"):
         obs, _ = filter_seiche(obs, filter_params(cfg["filter"]), check_rate=since is None)
     if cfg.get("depths"):
@@ -435,11 +445,13 @@ def preprocess(raw, cfg, since=None):
     return obs[cols].sort_values(["time", "depth"], kind="stable").reset_index(drop=True)
 
 
-def preprocess_stations(raw, cfg, since=None):
-    """preprocess per station of a record with a STATION column (or the whole record without one)."""
+def preprocess_stations(raw, cfg, since=None, variability=None):
+    """preprocess per station of a record with a STATION column (or the whole record without one);
+    `variability` likewise, split by the same column."""
     if not has_stations(raw):
-        return preprocess(raw, cfg, since)
-    parts = [preprocess(rows, cfg, since).assign(**{STATION: s})
+        return preprocess(raw, cfg, since, variability)
+    parts = [preprocess(rows, cfg, since, None if variability is None
+                        else variability[variability[STATION] == s]).assign(**{STATION: s})
              for s, rows in raw.groupby(STATION, sort=True)]
     out = pd.concat(parts, ignore_index=True)
     return out[[STATION] + [c for c in out.columns if c != STATION]]

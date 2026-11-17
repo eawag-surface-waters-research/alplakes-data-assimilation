@@ -124,7 +124,14 @@ def cmd_preprocess(cli):
                            else {"hour": cli.hour, "max_offset_h": cli.max_offset})
     if cli.depths:
         cfg["depths"] = _floats(cli.depths)
-    out = preprocess_stations(_read_csv_obs(cli.raw), cfg)
+    raw, variability = _read_csv_obs(cli.raw), None
+    if cli.sigma_history:
+        from assimilator.models.delft3d.model import history_record
+        if cfg.get("sigma") is None or "station" not in raw.columns:
+            raise SystemExit("--sigma-history needs a 'sigma' block in --config and a 'station' column")
+        pairs = raw[["station", "depth"]].drop_duplicates().itertuples(index=False, name=None)
+        variability = history_record(cli.sigma_history, list(pairs))
+    out = preprocess_stations(raw, cfg, variability=variability)
     out.to_csv(cli.output, index=False)
     logger.info(f"{len(out)} rows, {out['time'].nunique()} instants, {out['depth'].nunique()} depths "
                 f"-> {cli.output}")
@@ -218,6 +225,8 @@ def main(argv=None):
     p.add_argument("--hour-window", help="LO-HI: thin to the first profile in [LO, HI) instead")
     p.add_argument("--max-offset", type=float, default=1.5, help="hours, with --hour")
     p.add_argument("--depths", help="target depth grid, comma separated (nearest within 0.5 m)")
+    p.add_argument("--sigma-history", help="Delft3D history file of a model run: the sigma block takes "
+                                           "its variability instead of the measured one")
     p.set_defaults(func=cmd_preprocess)
 
     f = sub.add_parser("fit", help="offline fits")

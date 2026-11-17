@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from assimilator.models import get_model
-from assimilator.models.delft3d.model import append_window
+from assimilator.models.delft3d.model import append_window, history_record
 from assimilator.summarize import report_summary
 from test_delft3d_render import write_trih
 
@@ -23,6 +23,19 @@ def _member(tmp_path, k, north, south):
         write_trih(trih, seconds, ["North", "South"], [[north, south]] * len(seconds))
         append_window(trih, csv)
     return csv
+
+
+def test_history_record_at_observed_stations_and_depths(tmp_path):
+    trih = tmp_path / "free.nc"          # layers 20, 5, 1 m; North warmer than South
+    write_trih(trih, [0, 3 * HOUR], ["North", "South"],
+               [[[4, 5, 6], [1, 2, 3]], [[7, 8, 9], [1, 2, 3]]], ref="2025-03-01 00:00:00")
+    rec = history_record(str(trih), [("North", 1.2), ("South", 18.0), ("Gone", 1.0)])
+    assert list(rec.columns) == ["station", "depth", "time", "value"]
+    north = rec[rec.station == "North"]
+    assert list(north.depth) == [1.2, 1.2] and list(north.value) == [6, 9]      # nearest layer: 1 m
+    assert list(rec[rec.station == "South"].value) == [1, 1]                     # 20 m
+    assert north.time.iloc[1] == pd.Timestamp("2025-03-01 03:00", tz="UTC")
+    assert "Gone" not in set(rec.station)
 
 
 def test_trajectory_appends_windows(tmp_path):
