@@ -547,7 +547,7 @@ At the current image frequency (two usable images in March) it does not make sen
 
 **Question:** Does assimilating a whole, filtered buoy profile correct the deeper levels better than surface data alone?
 
-**Setup:** 20 July – 1 September 2025. The buoy profile (1–40 m) is assimilated once a day. Between 7.5 and 20 m the readings are averaged over 10 h, to remove the internal waves (about 5 h). Vertical localization 3 m, no horizontal localization.
+**Setup:** 20 July – 1 September 2025. The buoy profile (1–40 m) is assimilated once a day. Between 7.5 and 20 m the readings are averaged over 10 h, to remove the internal waves (about 5 h). The window was centred on the analysis time, so it uses readings from after it: fine for a test, but an operational run needs a trailing window. Vertical localization 3 m, no horizontal localization.
 
 ![Lake Murten 3D: depth of the 15 °C isotherm and error by depth, without and with DA](../images/61_3d_murten_month.png){ width="800" .center }
 /// figure-caption
