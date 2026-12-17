@@ -56,18 +56,18 @@ The operational setup is the one we call `simplified_final`: native EnKF, 20 mem
 | Forcing perturbation (AR(1) on wind U, V and solar radiation) | ✅ Operational | `master`: `src/assimilator/perturbate.py` |
 | EnKF, native engine | ✅ Operational | `master`: one flat config per run, `examples/enkf.json` |
 | EnKF, OpenDA engine | ⚙️ Optional (same result ~0.04 °C) | `master`: `"engine": "openda"` in the run config |
-| OpenDA as a chain of restart cycles for future integration| ⚙️ Optional | `master`: `openda_restart` (one run per day); full chain on `operational_openda-restart` |
-| Seiche filtering, depth thinning, night-time assimilation hour | ✅ Operational | `master`: `src/assimilator/observations.py`, `fitting/` (`assimilate.py preprocess`, `fit filter`, `fit hour`); first developed on `feat/da-combi` |
+| OpenDA as a chain of restart cycles for future integration| ⚙️ Optional | `master`: `openda_restart` config block |
+| Seiche filtering, depth thinning, night-time assimilation hour | ✅ Operational | `master`: `src/assimilator/observations.py`, `fitting/` (`assimilate.py preprocess`, `fit filter`, `fit hour`) |
 | Seasonal fixed σ (`simplified_final`) | ✅ Operational | `master`: `assimilate.py fit sigma`; values per lake in operational-simstrat |
-| Vertical localization | (✅) Positive, potentially to be adopted | available in `feat/da-combi` |
+| Vertical localization | (✅) Positive, potentially to be adopted | `master`: `localization` config block, opt-in (`assimilate.py fit localization`) |
 | Parameter perturbation (at longer assimilation steps), 3D | (✅) Positive, potentially to be adopted | scripts available on request |
-| Centred forcing perturbation | (✅) Positive, potentially to be adopted | `feat/online_error` (`center_perturbations`) |
+| Centred forcing perturbation | (✅) Positive, potentially to be adopted | `master`: `center_perturbations`, opt-in |
 | Oxygen assimilation (temperature + O₂) | (✅) Positive, potentially to be adopted | scripts available on request |
 | Best-member selection, particle filter | ❌ Tested, not adopted (kept as reference) | `master` |
-| Depth-resolved and rescaled σ | ❌ Tested, not adopted | worked on in `feat/da-combi` |
-| Surface-only assimilation | ❌ Tested, not adopted | `feat/multi-station-obs` |
-| Adaptive σ | ❌ Replaced by learned R and q | `adaptive_sigma` branch |
-| Learned R and q (online errors) | 🔬 Promising, being ported | `feat/online_error` (`online_errors` config block) |
+| Depth-resolved and rescaled σ | ❌ Tested, not adopted | worked on in `experiments` |
+| Surface-only assimilation | ❌ Tested, not adopted | scripts available on request |
+| Adaptive σ | ❌ Replaced by learned R and q | scripts available on request |
+| Learned R and q (online errors) | 🔬 Promising | `master`: `online_errors` config block, opt-in |
 | Parameter sensitivity, joint estimation, deep mixing | 🔬 Open | scripts available on request |
 
 ✅ Operational · (✅) Positive, potentially to be adopted · ⚙️ Optional · ❌ Tested, not adopted · 🔬 Open

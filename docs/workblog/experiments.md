@@ -48,7 +48,7 @@
 
 **Note:** With more model spread, lower frequencies may catch up: with `p_lw` ±10 %, 3-day assimilation almost matches the daily result ([Parameter perturbation](#param-perturbation)).
 
-**Reproduce:** `feat/da-combi`: `notebooks/generate_assimilation_series.py --every-days N`.
+**Reproduce:** `experiments`: `notebooks/generate_assimilation_series.py --every-days N`.
 
 ### Observation filtering { #filtering }
 
@@ -67,7 +67,7 @@ Upper Lugano 2025: RMSE by depth with assimilation of unfiltered (left) and filt
 
 **Verdict:** The data becomes more meaningful, and more digestible, for the filter and we get the hoped-for improvement at intermediate depths. All other results use filtered observations.
 
-**Reproduce:** `feat/da-combi`: `notebooks/calibrate_filter.py`, `notebooks/filter_observations.py`.
+**Reproduce:** `experiments`: `notebooks/calibrate_filter.py`, `notebooks/filter_observations.py`.
 
 ### Surface-only assimilation { #surface-only }
 
@@ -97,7 +97,7 @@ RMSE against CTD casts: surface-only assimilation, Lower and Upper Lugano (left)
 
 **Verdict:** Profile assimilation shows clearly better gains against CTD, and it appears to do little harm where it has no information; **having profile information over the whole upper 30–40 m seems to be essential for correcting a 1D model.**
 
-**Reproduce:** `feat/multi-station-obs`: Lower Lugano and Lower Zürich setups, `notebooks/sigma_rep_from_obs.py`.
+**Reproduce:** Not in the repository; scripts available from the author on request.
 
 ---
 
@@ -133,7 +133,7 @@ In the tables below, "calibration" is the pooled NIS: 1 is perfectly consistent,
 
 **Verdict:** The depth fit changes the *shape* of the uncertainty profile but not its *level*, and it brings no gain over the seasonal σ: for the moment we see no reason to use it. Fixing the level is the next experiment.
 
-**Reproduce:** `feat/da-combi`: `src/assimilator/sigma_rep.py`, `notebooks/fit_sigma_gap.py`.
+**Reproduce:** `experiments`: `src/assimilator/sigma_rep.py`, `notebooks/fit_sigma_gap.py`.
 
 ### Rescaled σ { #sigma-scaled }
 
@@ -162,7 +162,7 @@ Uncertainty budget with depth-resolved σ (left) and rescaled σ (right), Upper 
 
 **Verdict:** Filter self-consistency and filter accuracy are separate objectives: calibrating does not guarantee any improvement in performance. Calibration can offer a targeted repair at difficult depths and times, but not a reliable one. How well more complex or iterative fits would generalise to other years with the limited data at our disposal also remains questionable.
 
-**Reproduce:** `feat/da-combi`: `src/assimilator/sigma_rep.py`, `notebooks/fit_scale_by_depth.py`.
+**Reproduce:** `experiments`: `src/assimilator/sigma_rep.py`, `notebooks/fit_scale_by_depth.py`.
 
 ### Fitting year { #fitting-year }
 
@@ -222,7 +222,7 @@ Adaptive σ actually used, native EnKF vs OpenDA chain, against the seasonal σ,
 
 **Verdict:** A self-tuning error model can look perfectly calibrated while degrading accuracy. It leaves two problems, which the [next experiment](#uncertainty-band) answers: σ takes every miss, also the persistent ones that come from the model, and the ensemble spread stays as small as before.
 
-**Reproduce:** `adaptive_sigma`: the `adaptive_sigma` config block, native engine and OpenDA restart chain; `operational_openda-restart`: `src/assimilator/openda/restart.py`, the `openda_restart` config block.
+**Reproduce:** Not in the repository; scripts available from the author on request. The OpenDA restart chain is in `master`: `src/assimilator/openda/restart.py`, the `openda_restart` config block.
 
 ### Learned R and q: an honest uncertainty band { #uncertainty-band }
 
@@ -313,7 +313,7 @@ Upper Lugano 2025, at 1, 9, 25 and 40 m: (top) observation error R, learned (blu
 - **Lake wind.** From June to October the station wind used as forcing is 12–25 % weaker than the wind measured on the lake (Castagnola buoy). Idea: scale the forecast wind by the buoy/model ratio of the previous weeks. Look for: a lower surface error at days 3–7 in summer, where the seasonal bias dominates.
 - **Wind spread.** The members' wind is too alike: the real wind fell inside the members on only about half of the days. Idea: give each member a fixed wind factor between ×0.7 and ×1.4 (spread evenly across members, mean ×1), the typical day-to-day mismatch between lake and station wind. Look for: surface coverage at longer leads, and that the band does not grow too wide (a member stays windier for the whole forecast, while the real mismatch changes within about a day). It should add to q, not replace it (earlier the wind spread explained only about 10 % of the forecast error variance).
 
-**Reproduce:** Branch `feat/online_error`, config block `online_errors`.
+**Reproduce:** `master`, config block `online_errors`.
 
 ### Ägeri check: one method, three levels { #online-aegeri }
 
@@ -347,7 +347,7 @@ Upper Lugano 2025, at 1, 9, 25 and 40 m: (top) observation error R, learned (blu
 
 **Verdict:** The same story as on Upper Lugano. Use the split: R then stays physical whatever the model does. Add q whenever the spread matters, which is always for a forecast band; without it the filter is over-confident. The old failure is the reason for the split, but on Ägeri the new settings had already removed most of it.
 
-**Reproduce:** Branch `feat/online_error`, config block `online_errors`.
+**Reproduce:** `master`, config block `online_errors`.
 
 ---
 
@@ -379,7 +379,7 @@ Greifensee, August 2025: error profile without localization (left) and with it (
 
 **Next step:** The scheme is measured per lake and ready to be tested and integrated where that stops being true: with more spread at depth, or in 3D, where spurious horizontal correlations are a bigger concern ([3D](#3d)).
 
-**Reproduce:** `feat/da-combi`: `src/assimilator/localization.py`, `notebooks/localization.py`.
+**Reproduce:** `master`: `src/assimilator/localization.py`, `fitting/localization.py` (`assimilate.py fit localization`), config block `localization`.
 
 #### Localization implementation { #localization-implementation }
 
@@ -724,7 +724,7 @@ These runs need the forcing ensemble centred on the original forcing, because th
 
 **Next step:** The operational setup (`simplified_final`) runs without centring, so check its effect there too, and repeat the Lugano deep-mixing run with centred forcing.
 
-**Reproduce:** Branch `feat/online_error`, option `center_perturbations`.
+**Reproduce:** `master`, option `center_perturbations`.
 
 ### Long-term CTD assimilation in Geneva { #geneva-ctd }
 

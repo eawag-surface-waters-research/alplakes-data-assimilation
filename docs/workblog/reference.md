@@ -36,24 +36,22 @@ Where the values come from: the `simplified_final` runs at `20564a9` (observatio
 
 ## Where the code is { #code }
 
-`master` holds the operational module. The experiments live on their own branches, each named after what it adds:
+`master` holds the operational module. Some experiments are on the `experiments` branch; the others are not in the repository, with scripts available from the author on request:
 
 | Topic | Branch | What it adds |
 |---|---|---|
 | [Forcing perturbation](method.md#spread) | `master` | `src/assimilator/perturbate.py`; fit in `fitting/perturbation.py` (`assimilate.py fit perturbation`), ICON amplitude from operational-simstrat `src/assimilation_tools/fit_perturbation.py` |
-| [Assimilation hour](method.md#timing), [seiche filtering, thinning](method.md#observations) | `master` (first on `feat/da-combi`) | `src/assimilator/observations.py`, `fitting/filter.py`, `fitting/hour.py` (`assimilate.py preprocess`, `fit filter`, `fit hour`) |
-| [Seasonal σ](method.md#sigma) | `master` | `fitting/sigma.py` (`assimilate.py fit sigma`); the free run it needs: operational-simstrat `src/assimilation_tools/make_free_run.py` (was `notebooks/make_ref.py` on `feat/da-combi`) |
+| [Assimilation hour](method.md#timing), [seiche filtering, thinning](method.md#observations) | `master` | `src/assimilator/observations.py`, `fitting/filter.py`, `fitting/hour.py` (`assimilate.py preprocess`, `fit filter`, `fit hour`) |
+| [Seasonal σ](method.md#sigma) | `master` | `fitting/sigma.py` (`assimilate.py fit sigma`); the free run it needs: operational-simstrat `src/assimilation_tools/make_free_run.py` |
 | [Filter comparison and diagnostics](results.md) | `master` | one flat config per run (`examples/enkf.json`); at `20564a9`: `args/run_enkf.json`, `run_pf.json`, `run_openda.json` |
-| [Surface-only assimilation](experiments.md#surface-only), σ from observations | `feat/multi-station-obs` | Lower Lugano and Lower Zürich setups, `notebooks/sigma_rep_from_obs.py` |
-| [Depth-resolved](experiments.md#sigma-depth) and [rescaled σ](experiments.md#sigma-scaled) | `feat/da-combi` | `src/assimilator/sigma_rep.py`, `notebooks/fit_sigma_gap.py`, `fit_scale_by_depth.py` |
-| [Adaptive σ](experiments.md#adaptive-sigma) (first version, replaced) | `adaptive_sigma` | the `adaptive_sigma` config block, native engine and OpenDA restart chain. Replaced by the [learned R and q](experiments.md#uncertainty-band), whose "all to R" level does the same job |
-| OpenDA run as a chain of restart cycles | `master` (one run per day); full chain on `operational_openda-restart` | `src/assimilator/openda/restart.py`, the `openda_restart` config block |
-| [Vertical localization](experiments.md#localization) | `feat/da-combi` | `src/assimilator/localization.py`, `notebooks/localization.py` |
+| [Surface-only assimilation](experiments.md#surface-only), σ from observations | not in the repository | Lower Lugano and Lower Zürich setups; scripts available from the author on request |
+| [Depth-resolved](experiments.md#sigma-depth) and [rescaled σ](experiments.md#sigma-scaled) | `experiments` | `src/assimilator/sigma_rep.py`, `notebooks/fit_sigma_gap.py`, `fit_scale_by_depth.py` |
+| [Adaptive σ](experiments.md#adaptive-sigma) (first version, replaced) | not in the repository | scripts available from the author on request. Replaced by the [learned R and q](experiments.md#uncertainty-band), whose "all to R" level does the same job |
+| OpenDA run as a chain of restart cycles | `master` | `src/assimilator/openda/restart.py`, the `openda_restart` config block |
+| [Vertical localization](experiments.md#localization) | `master` | `src/assimilator/localization.py`, `fitting/localization.py` (`assimilate.py fit localization`), the `localization` config block |
 | [Parameter spread, joint estimation, deep mixing, 3D](experiments.md#model-spread) | not in the repository | scripts available from the author on request |
-| [Learned R and q](experiments.md#online-errors), [centred forcing](experiments.md#centred-forcing) | `feat/online_error` | the `online_errors` and `center_perturbations` config blocks |
+| [Learned R and q](experiments.md#online-errors), [centred forcing](experiments.md#centred-forcing) | `master` | the `online_errors` and `center_perturbations` config blocks |
 | [Oxygen](experiments.md#to2-profiler), [Geneva CTD](experiments.md#geneva-ctd) | not in the repository | scripts available from the author on request |
-
-`feat/da-combi` combines many of the experimental features of the other branches.
 
 ## Glossary { #glossary }
 
