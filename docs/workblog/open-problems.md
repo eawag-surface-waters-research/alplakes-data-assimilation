@@ -13,11 +13,11 @@ This is the biggest limitation of the current setup. Spread is generated only at
 
 **First answer: a learned model error.** A process noise q on the temperature profile, learned online together with the observation error R, makes the spread follow the error much better on Upper Lugano and Ägeri, with a slightly lower RMSE on both ([Learned R and q](experiments.md#uncertainty-band), [Ägeri check](experiments.md#online-aegeri)).
 
-**Suggested next steps.** A first version is available as an option (`online_errors`, native EnKF only, off by default). Develop it further, or define another uncertainty budget that can be learned on the go, with a split between q and R that we can justify. Then test it on the other lakes. Parameter spread at lower assimilation frequency remains an option.
+**Suggested next steps.** A first version is available as an option (`online_errors`, native EnKF only, off by default). Develop it further, or define another uncertainty budget that can be learned on the go, with a split between q and R that we can justify. Then test it on the other lakes. Parameter spread at lower assimilation frequency remains an option. The main challenge with any of them: more spread lets the corrections grow, with the downsides that brings, such as shocks to the stratification ([Summer thermocline](#thermocline), [lake dynamics](experiments.md#3d-dynamics)).
 
 ### Forecast uncertainty { #forecast-bands }
 
-Today's forecasts show only the weather uncertainty, from the weather ensembles. The uncertainty of the model and its parameters is missing, so the band is too narrow. The learned model error makes the band honest in most of the water column, but this has only been tested for the first 24 hours.
+Today's forecasts show only the weather uncertainty, from the weather ensembles. The uncertainty of the model and its parameters is missing, so the band is too narrow. The learned model error makes the band more honest and is a step in the right direction, but this has only been tested for the first 24 hours of forecast and has limitations.
 
 **Suggested next steps.** Run 7-day reforecasts, if possible with real MeteoSwiss ensemble forecasts (to be stored first), and check that the band holds up to day 7. Develop further how the uncertainty is partitioned between the weather, the model (q) and possibly the parameters. In a forecast, the weather ensemble replaces our perturbations, and its spread is possibly bigger: compare the two, and adapt q if the band becomes too wide.
 
@@ -102,6 +102,5 @@ A quick list to pick up:
 - **Better forecast bands (1D, [problem 1](#forecast-bands)):** store the MeteoSwiss ensemble forecasts, then repeat the 7-day forecast tests with them instead of observed weather. Add the learned model error, possibly the parameter error, and check the bands.
 - **Decision support:** pick one or two concrete uses with the Canton of Ticino.
 - **Model development:** use the daily corrections to find where and when the model is wrong, and improve it there (e.g. a better oxygen loss near the lake bed).
-- **Oxygen:** from tests to daily use, for lakes with an oxygen profiler ([Oxygen](experiments.md#to2-profiler)).
 - **Continuing 3D experiments, from research to operational setup:** more spread at depth, gentler corrections that don't disturb the internal dynamics. Once a setup is found, run it automatically every day.
 - **Satellite data in 3D:** regular images, assimilated together with filtered buoy profiles.
