@@ -35,6 +35,7 @@ nav:
       - Open problems: workblog/open-problems.md
       - Reference: workblog/reference.md
   - Tutorial: tutorial.md
+  - Quickstart 3D: quickstart-3d.md
   - Configuration: configuration.md
   - Literature Review: literature-review.md
   - Project Proposal: project-proposal.md

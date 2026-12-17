@@ -26,6 +26,22 @@ observations through an established toolkit, so you can cross-validate results
 (like-for-like is native-EnKF ↔ OpenDA-`EnKF`). OpenDA needs Linux/WSL + OpenDA 3.4.0 — set its
 `bin/` path in `openda_bin`.
 
+## 3D lakes: Delft3D-FLOW
+
+Besides Simstrat, the module can assimilate into **Delft3D-FLOW**, the 3D model Alplakes runs on
+several lakes. It runs under the OpenDA engine only (`"model": "delft3d", "engine": "openda"`):
+OpenDA holds the ensemble and the EnKF, and Delft3D runs for each member in Docker.
+
+What differs from a Simstrat run:
+
+- **Observations name a station**, and a `stations.json` in the model inputs gives each station's
+  grid cell. Each depth is assimilated at the nearest model layer.
+- **The spread comes from wind noise** that OpenDA adds during the run, set in the `perturbations` key.
+- **Localization** limits how far a correction reaches, sideways and in depth.
+- **Daily runs chain through restarts** (`openda_restart`), as an operational system would run.
+
+Step by step: [Quickstart 3D](docs/quickstart-3d.md).
+
 ## Quick start
 
 **1. Install** — Python 3 (`numpy pandas tqdm`, plus `matplotlib` for plots and `pytest` for the
