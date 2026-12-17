@@ -1,6 +1,6 @@
 # Experiments
 
-*Last updated: November 2026. Unless stated otherwise: 2025, 20 members, native EnKF, operational setup apart from the one thing each experiment changes.*
+*Last updated: December 2026. Unless stated otherwise: 2025, 20 members, native EnKF, operational setup apart from the one thing each experiment changes.*
 
 !!! abstract "In short"
     Every experiment we ran, what it asked, and what came of it. Daily assimilation, seiche filtering and profile data pay off. Making σ more refined makes the filter better calibrated, not more accurate. Surface-only assimilation damages the layers below. Extra spread from model parameters helps a little at daily steps, but only at amplitudes we cannot defend; at longer steps it pays off. Assimilation leaves the model's natural variability intact.
@@ -25,7 +25,7 @@
 | [Parameter perturbation](#param-perturbation) | Does perturbing them help the filter? | Daily: only slightly, and at amplitudes we cannot defend. With a longer assimilation step, though, it helps: every 3 days, `p_lw` ±10 % brings the accuracy back to close to the daily result | (✅) |
 | [Joint estimation](#joint) | Can the filter estimate the parameters? | They don't converge, but absorb the seasonal bias; that could be useful for studying the model's systematic weaknesses | 🔬 |
 | Deep mixing: [Lugano](#deep-mixing) & [Geneva](#geneva-ctd) | Can CTD assimilation fix deep mixing? | Temperature (and oxygen) improve (Lugano 30–100 m 0.29 → 0.16 °C; Geneva 1.19 → 0.87 °C, O₂ 105 → 38). Mixing no: more frequent on Lugano (uncentred forcing), unchanged and still too frequent on Geneva (tested centred) | 🔬 |
-| [3D model](#3d) | Does the layout transfer to Delft3D? | Yes, with promising first results | (✅) |
+| 3D model: [overview](#3d), [Lugano](#3d-lugano), [Murten](#3d-murten), [lake dynamics](#3d-dynamics) | Does the layout transfer to Delft3D, and does it disturb the lake? | Yes: Lugano surface 1.62 → 0.66 °C against a satellite image, Murten thermocline at the right depth in two weeks. Deep water hardly corrected; in an idealized test, one unfiltered profile tilts the thermocline by up to ±0.5 m | (✅) preliminary |
 | [Natural variability](#variability) | Does DA disturb the model's own oscillations? | No: same spectral shape, one clean step per update | ✅ passes |
 | Oxygen: [assimilation](#to2-profiler), [depth thinning](#depth-thinning) & [CTD interpolation](#ctd-interpolation) | Can O₂ be assimilated with T, from how few depths, and from casts alone? | Profilers: Ägeri O₂ −45 %, Murten −18 %; the bottom boundary is a model problem. 5 of 23 depths keep ~35–40 % of the T gain, ~70 % of the O₂ gain. Monthly casts: good between casts in the deep water only | (✅) |
 | [Centred forcing](#centred-forcing) | Does the forcing noise bias the ensemble mean? | Yes: mean wind speed +31 to +63 %; centring removes it | (✅) |
@@ -499,20 +499,92 @@ Against the 2025 buoy, which this run never saw, the error still drops from 0.83
 
 ### The same layout in 3D { #3d }
 
-**Status:** (✅) Positive, potentially to be adopted · **Lakes:** Lake Lugano (Delft3D-FLOW), one-month test window
+**Status:** (✅) Positive, preliminary · **Lakes:** Lake Lugano (March 2025), Lake Murten (summer 2025), both Delft3D-FLOW
 
 **Question:** Does the ensemble DA layout transfer to a 3D model, so that it can sit beside Simstrat in the module as an optional engine?
 
-**Setup:** Delft3D-FLOW on Lake Lugano, driven the same way: OpenDA treats the model as a black box, writes a restart file, launches the model in a container, reads the output, adjusts the restart, and repeats, so the simulation advances window by window. The model is expensive, so these experiments use 7 members instead of 20. A big new thing in 3D is that the covariance also spreads a single station's correction *horizontally* to nearby cells, so one buoy can inform a whole region. That is attractive, because we have few stations, and risky at the same time: with seven members, spurious horizontal correlations become a real concern, more so than in 1D.
+**Setup:** The same idea as in 1D: OpenDA treats Delft3D-FLOW as a black box. It launches the model, reads the output, corrects the temperature in the restart file and continues, one update a day at 06 UTC. Only temperature is corrected, never the currents. The spread comes from noise on the wind (1.1 m/s, lasting about 6 h, 20 km wide, values from Baracchini et al., 2020). The runs use 20 members and vertical localization, so a surface sensor only corrects the layers close to it.
 
-![Satellite surface temperature, Lake Lugano, DA improvement](../images/29_lugano_satellite.png){ width="800" .center }
+**What is new compared to 1D:** the ensemble also spreads a correction *horizontally*, so one buoy can inform a whole region. With few stations this is attractive, but with few members part of it is noise.
+
+| Run | Assimilated | Main result |
+|---|---|---|
+| [Lugano, March 2025](#3d-lugano) | five surface probes (1 m) | Surface error against a satellite image 1.62 → 0.66 °C; deep water hardly corrected |
+| [Murten, summer 2025](#3d-murten) | **filtered** buoy profile, every day | Thermocline at the right depth after about two weeks; error at 9 m 7.9 → 3.2 °C |
+| [Murten, idealized](#3d-dynamics) | one **unfiltered** made-up profile, or 1 m only | The unfiltered profile sets the thermocline rocking (up to ±0.5 m), the 1 m sensor hardly does |
+
+**Most promising setup:** satellite images for the surface, together with filtered buoy profiles for the layers below. The images show how the temperature varies across the lake, which a few probes cannot, and the profiles correct the thermocline, which surface data cannot. This combination still needs testing: it requires more frequent images, and a check that the corrections do not disturb the lake dynamics.
+
+#### Lake Lugano: five surface probes { #3d-lugano }
+
+**Question:** Can five surface probes correct the whole lake, also where there is no probe?
+
+**Setup:** 2–31 March 2025, when the operational run is 0.7–2 °C too cold. Checked against data that were not assimilated: a satellite image of 19 March and the Castagnola profile below 1 m.
+
+![Lake Lugano 3D: satellite, free run and assimilated run on 19 March, and the Castagnola profile](../images/60_3d_lugano_surface.png){ width="800" .center }
 /// figure-caption
-Delft3D-FLOW, Lake Lugano: satellite surface temperature (left) and cells where the assimilated run is closer to it than the operational run (right, green).
+Lake Lugano, Delft3D-FLOW: surface temperature on 19 March 2025 from the satellite, without and with DA (a–c); the same minus the lake mean (d–f); Castagnola at 5, 15 and 30 m, and the March mean profile (g, h).
 ///
 
-**Result:** Surface-only assimilation of the five stations around Lake Lugano gives promising first results: against a satellite surface-temperature snapshot (Figure 18, left), the assimilated run is closer than the operational Alplakes run in 94 % of the cells (right, green).
+**Result (Figure 18):**
 
-**Next step:** The first results point clearly at the need for a vertical localization mechanism, or for deep measurements where they exist. Beyond that, it opens up possibilities to explore also assimilating the satellite surface temperature itself, providing the whole lake surface, but at lower resolution.
+- **Surface:** the error against the satellite drops from 1.62 to 0.66 °C, and 87 % of the lake is closer to the image.
+- **Mostly a lake-wide warming:** the mean gap closes (1.46 → 0.18 °C), but the pattern of warm and cold areas only in part (correlation with the satellite −0.09 → 0.36).
+- **Below the surface:** better down to about 15 m. Below 17 m the water stays 0.5–0.8 °C too cold.
+
+**Satellite images as observations:** we also tested assimilating the satellite images themselves, and it works technically. The idea is to treat an image like many extra surface sensors:
+
+1. Remove pixels with unrealistic temperatures (below 4 or above 28 °C).
+2. Average the remaining pixels into blocks, which gives about 50 points over the lake. Neighbouring pixels share the same errors, so using each one separately would give the image too much weight.
+3. Correct for the skin effect: the satellite sees the very top of the water, which is slightly colder than the water at 1 m.
+4. Give each point an uncertainty, larger than for a buoy, and assimilate the points like any other sensor, together with the buoys.
+
+At the current image frequency (two usable images in March) it does not make sense yet: the effect of one image fades long before the next one arrives.
+
+**Limits:** one month, one lake, and one image for the check. The acquisition time of the image is not certain (13 UTC from the file name).
+
+#### Lake Murten: one month with the filtered buoy profile { #3d-murten }
+
+**Question:** Does assimilating a whole, filtered buoy profile correct the deeper levels better than surface data alone?
+
+**Setup:** 20 July – 1 September 2025. The buoy profile (1–40 m) is assimilated once a day. Between 7.5 and 20 m the readings are averaged over 10 h, to remove the internal waves (about 5 h). Vertical localization 3 m, no horizontal localization.
+
+![Lake Murten 3D: depth of the 15 °C isotherm and error by depth, without and with DA](../images/61_3d_murten_month.png){ width="800" .center }
+/// figure-caption
+Lake Murten, Delft3D-FLOW: depth of the 15 °C isotherm at the buoy (a); error by depth against the buoy over the whole period and against the CTD cast of 13 August, which was not assimilated (b).
+///
+
+**Result (Figure 19):**
+
+- **Thermocline:** about 3 m too shallow in the free run. With DA it moves down within about two weeks and then follows the buoy.
+- **Error against the buoy:** 1.4 → 0.65 °C at 1 m and 7.9 → 3.2 °C at 9 m, including the two weeks of adjustment.
+- **Independent check:** against the CTD cast, 3.4 → 1.2 °C over 0–25 m.
+- **Deep water:** little change below about 17 m, still about 2 °C too cold. The members differ by only 0.03 °C at 19 m, against 0.2 °C at 9 m, so the filter barely corrects there.
+- **With the 1 m sensor only, localized** (vertical localization 3 m), the surface improves as much (1.4 → 0.5 °C), but nothing changes below 5 m: the localization keeps the correction near the surface.
+
+**Limits:** one summer, and one CTD cast, 1.1 km from the buoy and without a time of day.
+
+#### Lake Murten, idealized: do corrections disturb the lake dynamics? { #3d-dynamics }
+
+**Question:** A 3D model has internal waves and currents. Does a temperature correction set them in motion?
+
+**Setup:** An idealized test. A wind pulse (6 m/s for 12 h along the lake) tilts the thermocline. Afterwards, on 21 July at 11 UTC, we assimilate one made-up observation, 1 °C warmer than the model above the thermocline (0.5–5 m): once as a whole profile, once only at 1 m. The profile is a single snapshot, **not filtered**, taken while the thermocline is still moving after the wind.
+
+![Lake Murten 3D, idealized test: thermocline tilt after assimilating a profile or only the surface](../images/62_3d_murten_dynamics.png){ width="800" .center }
+/// figure-caption
+Lake Murten, Delft3D-FLOW, idealized test: the lake and the wind (a, b), what is assimilated (c), the tilt of the thermocline afterwards (d), and the change of the surface temperature after 1 h (e).
+///
+
+**Result (Figure 20):**
+
+- **Whole profile, unfiltered:** the thermocline tilts by up to ±0.5 m around the reference, back and forth for about two days.
+- **1 m only:** the tilt stays close to the reference (about 0.1 m).
+- **Vertical localization matters:** with a stronger wind (10 m/s), correcting at 1 m *without* it weakens the internal wave (78 → 55 cm). With 3 m localization the wave is kept (76 cm).
+- **Uneven surface correction:** with 1 m only, the south-west end warms most. Part of this is noise from using 20 members without horizontal localization.
+
+**How this fits with the month above:** the two tests do not contradict each other, because they assimilate different things. The month uses a filtered profile every day, and it corrects the thermocline well. This test uses one unfiltered snapshot with a sudden 1 °C step, a deliberately hard case.
+
+**Verdict so far:** A single unfiltered profile can disturb the dynamics, a localized surface sensor hardly does. Whether a filtered profile is gentler has not been tested: the idealized test was not repeated with one, and the tilt was not checked in the month run ([Open problems](open-problems.md#3d)).
 
 **Reproduce:** Not in the repository; scripts available from the author on request.
 
@@ -535,14 +607,14 @@ Work started after the results above. Numbers are preliminary, and the runs are 
 Upper Lugano 2025, `simplified_final`: spectral energy of hourly temperature by depth and period, without and with DA and their ratio (top); spectra at 0.5, 11 and 40 m with the observations (middle); spectra of the model − observation error (bottom).
 ///
 
-**Result so far:** The assimilated run keeps generally the spectral shape of the free run at every depth (Figure 19), so the model's natural behaviour is preserved. At short periods (days to hours) and at 11 and 40 m, the energy with assimilation lies between the free run and the observations: it moves towards the real lake, which has far more short-period energy than the 1D model. 
+**Result so far:** The assimilated run keeps generally the spectral shape of the free run at every depth (Figure 21), so the model's natural behaviour is preserved. At short periods (days to hours) and at 11 and 40 m, the energy with assimilation lies between the free run and the observations: it moves towards the real lake, which has far more short-period energy than the 1D model. 
 
 ![Upper Lugano: mean absolute hourly temperature change by hour of day, without and with DA](../images/31_da_hourly_change.png){ width="880" .center }
 /// figure-caption
 Upper Lugano 2025, `simplified_final`: mean absolute hourly temperature change by hour of day at 0.5, 11 and 40 m, without and with DA; the update falls in the 06 → 07 UTC step.
 ///
 
-Each update is a single step (Figure 20, the 06 → 07 UTC hour), with no oscillation after it; in every other hour the assimilated run changes like the free run.
+Each update is a single step (Figure 22, the 06 → 07 UTC hour), with no oscillation after it; in every other hour the assimilated run changes like the free run.
 
 **Next step:** Results support the claim in [Overview](overview.md) that the shocks are not generating artificial oscillations and that the scheme is safe to run unattended.
 
@@ -575,8 +647,8 @@ Each update is a single step (Figure 20, the 06 → 07 UTC hour), with no oscill
 
 **Result so far.**
 
-- **Ägeri: large improvement (Figure 21):** O₂ error against the profiler drops by about 45 % (46 → 25 mmol/m³), and is spread more evenly over the column, with large gains at 10–20 m and again in the deep water, but not directly at the lake bed. Temperature 0.52 → 0.32 °C.
-- **Murten: smaller improvement (Figure 22):** O₂ drops by about 18 % against the CTD casts (69 → 57 mmol/m³), mostly at the deeper levels near the three oxygen sensors. Temperature 0.79 → 0.45 °C against the profiler.
+- **Ägeri: large improvement (Figure 23):** O₂ error against the profiler drops by about 45 % (46 → 25 mmol/m³), and is spread more evenly over the column, with large gains at 10–20 m and again in the deep water, but not directly at the lake bed. Temperature 0.52 → 0.32 °C.
+- **Murten: smaller improvement (Figure 24):** O₂ drops by about 18 % against the CTD casts (69 → 57 mmol/m³), mostly at the deeper levels near the three oxygen sensors. Temperature 0.79 → 0.45 °C against the profiler.
 
 ![Murten: RMSE profiles of T and O₂, free run vs EnKF](../images/34_murten_to2_profiler.png){ width="700" .center }
 /// figure-caption
@@ -588,7 +660,7 @@ Murten, Jun 2022 – Jun 2026, profiler assimilated: RMSE profiles of T and O₂
 Ägeri, 31 October 2024: O₂ profile, observations (red), free run (dashed) and EnKF (blue).
 ///
 
-The filter struggles right above the lake bed. In the example of Figure 23 the assimilated profile (blue) fits the observations (red) as well as it can, but keeps the wrong shape at the bottom. This points to a structural model error: the model cannot simulate the oxygen depletion at the bottom boundary.
+The filter struggles right above the lake bed. In the example of Figure 25 the assimilated profile (blue) fits the observations (red) as well as it can, but keeps the wrong shape at the bottom. This points to a structural model error: the model cannot simulate the oxygen depletion at the bottom boundary.
 
 **Verdict so far:** Vertical coverage matters, and the bottom boundary has to be fixed in the model, not by assimilation.
 
@@ -607,7 +679,7 @@ The filter struggles right above the lake bed. In the example of Figure 23 the a
 Ägeri: RMSE profiles with 5 assimilated depths (blue) vs 23 (dashed) vs free run; red fill where 5 depths are worse than the free run.
 ///
 
-**Result so far:** With 5 depths, about 35–40 % of the temperature gain (0.52 → 0.45 °C, against 0.32 with 23 depths) and about 70 % of the oxygen gain (46 → 31 mmol/m³, against 25) remain. These are scored on the profiler, of which the 5-depth run assimilates a few depths; against the CTD casts, which neither run assimilates, the shares are almost the same (about 40 % for temperature, 0.43 → 0.35 °C against 0.24; about 70 % for oxygen, 47 → 34 mmol/m³ against 28). The deep levels above the bottom keep good gains with just a few measurements; the rest to a lower extent. Each layout opens possible new gaps between its sensors (red areas in Figure 24, where the filter is worse than the free run) and the oxygen and temperature structure of each lake needs to carefully be taken into account and requires more study.
+**Result so far:** With 5 depths, about 35–40 % of the temperature gain (0.52 → 0.45 °C, against 0.32 with 23 depths) and about 70 % of the oxygen gain (46 → 31 mmol/m³, against 25) remain. These are scored on the profiler, of which the 5-depth run assimilates a few depths; against the CTD casts, which neither run assimilates, the shares are almost the same (about 40 % for temperature, 0.43 → 0.35 °C against 0.24; about 70 % for oxygen, 47 → 34 mmol/m³ against 28). The deep levels above the bottom keep good gains with just a few measurements; the rest to a lower extent. Each layout opens possible new gaps between its sensors (red areas in Figure 26, where the filter is worse than the free run) and the oxygen and temperature structure of each lake needs to carefully be taken into account and requires more study.
 
 **Reproduce:** Not in the repository; scripts available from the author on request.
 
@@ -617,7 +689,7 @@ The filter struggles right above the lake bed. In the example of Figure 23 the a
 
 **Question:** Many lakes have only monthly or quarterly CTD casts. With only those assimilated, does the run give realistic profiles *between* the casts?
 
-**Setup:** Assimilate the CTD casts (T and O₂) instead of the profiler: 14 casts on Ägeri, 42 on Murten (see the [data table](#to2-profiler)); the high-resolution profiler, never seen by the filter, becomes an independent check of the interpolation in time. Note the rows in Figures 25 and 26 are swapped with respect to the profiler runs: top row = independent profiler, bottom row = the assimilated casts, one hour after the analysis.
+**Setup:** Assimilate the CTD casts (T and O₂) instead of the profiler: 14 casts on Ägeri, 42 on Murten (see the [data table](#to2-profiler)); the high-resolution profiler, never seen by the filter, becomes an independent check of the interpolation in time. Note the rows in Figures 27 and 28 are swapped with respect to the profiler runs: top row = independent profiler, bottom row = the assimilated casts, one hour after the analysis.
 
 ![Ägeri: CTD assimilation, scored against the independent profiler (top) and the casts (bottom)](../images/36_aegeri_to2_ctd.png){ width="700" .center }
 /// figure-caption
@@ -627,7 +699,7 @@ The filter struggles right above the lake bed. In the example of Figure 23 the a
 **Result so far:**
 
 - **Ägeri: it works essentially only in the deep water:** Between casts, O₂ at 50–80 m stays closer to the profiler than the free run; above about 40 m it is no better than the free run. Overall about −10 % (O₂ 46 → 41 mmol/m³, T 0.52 → 0.48 °C), not evenly distributed.
-- **Murten: similar (Figure 26).** Gains where observations are available (O₂ 62 → 53 mmol/m³, T 0.79 → 0.65 °C). Here we would have expected oxygen gains up to about 15 m.
+- **Murten: similar (Figure 28).** Gains where observations are available (O₂ 62 → 53 mmol/m³, T 0.79 → 0.65 °C). Here we would have expected oxygen gains up to about 15 m.
 
 ![Murten: CTD assimilation, scored against the independent profiler (top) and the casts (bottom)](../images/37_murten_to2_ctd.png){ width="700" .center }
 /// figure-caption

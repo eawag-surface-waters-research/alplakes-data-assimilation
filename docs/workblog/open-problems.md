@@ -1,68 +1,107 @@
 # Open problems
 
-*Last updated: November 2026.*
+*Last updated: December 2026.*
 
 !!! abstract "In short"
     The observation side is in good shape; the open problems are on the model side. The main one is that the ensemble is too narrow, especially at depth. Most of the other problems below follow from it.
 
 ## 1. The ensemble is too narrow { #narrow-ensemble }
 
-The problems we tried to solve with the observation uncertainty all point to an under-dispersed ensemble. In every calibration σ occupies almost the entire uncertainty budget, because the spread has little to contribute at depth ([Results](results.md#honest)). The single biggest limitation of the current setup: spread is generated only at the surface, through three forcing variables, and reaches depth only by mixing.
+This is the biggest limitation of the current setup. Spread is generated only at the surface, through three forcing variables, and reaches depth only by mixing. With so little spread at depth, σ fills almost the entire uncertainty budget in every calibration ([Results](results.md#honest)).
 
-**What we know.** Parameter perturbation adds spread in the right place but only at amplitudes that cannot be justified ([Parameter perturbation](experiments.md#param-perturbation)). Perturbing air temperature adds nothing, particularly in winter where we were hoping to see an effect on the mixing structure ([Geneva CTD](experiments.md#geneva-ctd)).
+**What we know.** Adding noise to one more weather variable is not enough ([Geneva CTD](experiments.md#geneva-ctd)). Perturbing the model parameters adds spread in the right place, but only at amplitudes that cannot be justified ([Parameter perturbation](experiments.md#param-perturbation)).
 
-**First answer: a learned model error.** A process noise q on the temperature profile, learned online together with the observation error R, makes the spread follow the error: spread/RMSE 0.26 → 0.98 on Upper Lugano and 0.22 → 0.76 on Ägeri (against the filtered observations), with slightly lower RMSE on both (−5 % and −8 % against the raw observations) ([Learned R and q](experiments.md#uncertainty-band), [Ägeri check](experiments.md#online-aegeri)).
+**First answer: a learned model error.** A process noise q on the temperature profile, learned online together with the observation error R, makes the spread follow the error much better on Upper Lugano and Ägeri, with a slightly lower RMSE on both ([Learned R and q](experiments.md#uncertainty-band), [Ägeri check](experiments.md#online-aegeri)).
 
-**Suggested next steps.** Port it to `master` and test it on the other lakes; 7-day reforecasts to see whether the band holds at longer leads; the deep water in summer, where q drops to 0 and the band is still too narrow. Parameter spread at lower assimilation frequency remains an option.
+**Suggested next steps.** A first version is available as an option (`online_errors`, native EnKF only, off by default). Develop it further, or define another uncertainty budget that can be learned on the go, with a split between q and R that we can justify. Then test it on the other lakes. Parameter spread at lower assimilation frequency remains an option.
+
+### Forecast uncertainty { #forecast-bands }
+
+Today's forecasts show only the weather uncertainty, from the weather ensembles. The uncertainty of the model and its parameters is missing, so the band is too narrow. The learned model error makes the band honest in most of the water column, but this has only been tested for the first 24 hours.
+
+**Suggested next steps.** Run 7-day reforecasts, if possible with real MeteoSwiss ensemble forecasts (to be stored first), and check that the band holds up to day 7. Develop further how the uncertainty is partitioned between the weather, the model (q) and possibly the parameters. In a forecast, the weather ensemble replaces our perturbations, and its spread is possibly bigger: compare the two, and adapt q if the band becomes too wide.
 
 ## 2. The forcing ensemble is not centred { #uncentred-forcing }
 
-The perturbation noise on the wind components U and V has zero mean, but the wind *speed* does not: every member is windier than the control. In the later CTD runs the ensemble-mean wind speed was 31–63 % above the control's ([Centred forcing perturbations](experiments.md#centred-forcing)), and the operational setup (`simplified_final`) uses the same uncentred perturbation. The ensemble mean therefore carries a systematic extra mixing that the daily analysis has to correct every day, and that accumulates when the observations are far apart.
+The noise on the wind components U and V has zero mean, but it still increases the wind *speed* on average, because noise in any direction makes the wind vector longer. In the later CTD runs the mean wind speed of the ensemble was clearly above the control's ([Centred forcing perturbations](experiments.md#centred-forcing)), and the operational setup (`simplified_final`) uses the same noise. The extra wind adds extra mixing.
 
-**Suggested next step.** Rerun `simplified_final` with `center_perturbations` and compare RMSE, spread and NIS with the current results; repeat the Lugano deep-mixing run with centred forcing.
+**What we know.** An option (`center_perturbations`, off by default) rescales the members so that their mean wind speed and solar radiation match the control. With daily observations the results are very similar (tested on Ägeri and Greifensee), because the analysis corrects the extra mixing every day. Centring is the better choice when there are bigger gaps between observations, because the extra mixing then builds up.
 
-## 3. The summer thermocline { #thermocline }
+**Suggested next steps.** Run the other five lakes with centred forcing and compare the results. If they hold, make centring the operational default.
 
-Most places where the analysis is worse than the free run sit at the thermocline in summer ([Results](results.md#time-depth)). The error there is structural: the model misplaces the thermocline, and a forcing-generated ensemble rarely contains the right profile. Every σ variant we tried either left it unchanged or made it worse ([Experiments](experiments.md#sigma)).
+## 3. Model limits: thermocline and deep mixing { #model-limits }
 
-The learned model error helps here first: on Ägeri the 12–14 m error drops from 0.45–0.60 °C with `simplified_final`, which at 12–12.4 m is even slightly worse than the free run, to 0.38–0.51 °C, below the free run at every level ([Ägeri check](experiments.md#online-aegeri)). The price is larger corrections at the thermocline (up to 1.4 °C on Ägeri and 2.0 °C on Upper Lugano).
+Two processes stay difficult even with assimilation, possibly because of limits in the model itself.
 
-**Suggested next steps.** Check whether the large corrections at the thermocline are physical or shocks (the day after each), and whether a step cap is needed; parameter spread at lower assimilation frequency.
+### Summer thermocline { #thermocline }
 
-## 4. The filter is over-cautious { #over-cautious }
+Most places where the analysis is worse than the free run sit at the summer thermocline ([Results](results.md#time-depth)). The error might be structural: the model misplaces the thermocline, and the ensemble rarely contains the right profile.
 
-With the seasonal σ the filter is systematically too cautious (NIS ≈ 0.6): it says it is less sure than it really is, and deep observations are trusted far too little. Calibrating σ fixes the consistency but not the accuracy ([Experiments](experiments.md#sigma)).
+The learned model error might help, or parameter spread at a lower assimilation frequency ([Parameter perturbation](experiments.md#param-perturbation)). On Ägeri the learned model error lowers the error there, and the analysis becomes better than the free run ([Ägeri check](experiments.md#online-aegeri)). The price is larger corrections in a single update.
 
-**Suggested next step.** Revisit σ once the ensemble carries more spread; σ should then not have to fill the whole budget!
+**Suggested next steps.** Test these two options further, and look for alternatives that assimilate the thermocline even better. Check whether large corrections are physical or cause shocks in the model, and cap them if needed.
 
-This is now possible: with the [learned R and q](experiments.md#uncertainty-band) the model error is carried by the ensemble, and R takes only the misses that do not repeat from day to day. Without q (R split only) R stays physical and there is no runaway as with [adaptive σ](experiments.md#adaptive-sigma), but the filter swings to over-confident (NIS 1.76 on Ägeri). With q it is close to consistent (NIS 1.29 on Upper Lugano, 0.67 on Ägeri). Open: why Ägeri ends on the cautious side.
+### Deep mixing { #deep-mixing }
+
+Assimilating long-term CTD casts corrects the deep temperatures but does not improve deep mixing ([Lake Lugano](experiments.md#deep-mixing), [Geneva](experiments.md#geneva-ctd)).
+
+**Suggested next steps.** Further research is needed. It might be a model limitation that data assimilation cannot solve.
+
+## 4. The observations are not always used at their best { #over-cautious }
+
+With the seasonal σ the filter is over-cautious (NIS below 1) and trusts deep observations too little. Calibrating σ fixes the NIS, but does not make the analysis more accurate ([Experiments](experiments.md#sigma)).
+
+Learning the errors online helps here too, if the uncertainty is split into q and R: the ensemble carries more of it, and σ no longer has to fill the whole budget. The filter is then closer to consistent on Upper Lugano, but still somewhat cautious on Ägeri ([Learned R and q](experiments.md#uncertainty-band)).
+
+**Suggested next steps.** Work in progress, as part of learning the errors online ([problem 1](#narrow-ensemble)). In the experiments, check that the NIS stays close to 1, that the uncertainty is split fairly between model and observations (a good NIS alone does not show that), and that the corrections do not get too large.
 
 ## 5. Lakes with surface data only { #surface-only }
 
-Several lakes have only a surface station. Surface-only assimilation corrects the surface but damages the layers just below, between about 10 and 35 m against CTD ([Surface-only](experiments.md#surface-only)). Nothing we tried on the observation side fixed it.
+Several lakes have only a surface station. Assimilating it corrects the surface but damages the layers below, scored against CTD ([Surface-only](experiments.md#surface-only)). Nothing we tried fixed it, including localizing the corrections near the surface.
 
-**Suggested next step.** Localization limited to the mixed layer, so that surface information is not pushed below it; or, where possible, at least a few sensors over the upper 30–40 m (assimilating deeper sensor 15 m together or CTD).
+**Suggested next steps.** This might be a clear limit of 1D models, but more tests are needed to confirm it. Test a setup with only 1 m and 15 m, to see whether one deeper sensor would be enough for Lower Lugano. Surface-only assimilation looks more promising in 3D ([3D Lugano](experiments.md#3d-lugano)).
 
-## 6. Deep mixing { #deep-mixing }
+## 6. Robustness: ensemble size and evaluation period { #ensemble-size }
 
-Assimilating long-term CTD casts corrects the deep temperatures but makes deep mixing more frequent, 15 winters instead of 10 on Lake Lugano ([Deep mixing](experiments.md#deep-mixing)).
+Twenty members is what the operational chain can afford, not a statistically defended choice. Every result is scored on 2025, the only year with profile observations on all seven lakes, and the fitting-year check covers only three lakes ([Fitting year](experiments.md#fitting-year)).
 
-Part of this may come from the uncentred forcing ensemble ([problem 2](#uncentred-forcing)).
+**Suggested next steps.** Score each new year as it becomes available, with the σ fitted on the previous ones. The learned R and q need no fitted σ; only the depth correlation of q comes from one year, and pooling more years would make it more robust.
 
-## 7. Ensemble size and evaluation period { #ensemble-size }
-
-Twenty members is what the operational chain can afford, not a statistically defended choice. And every result is scored on 2025, the only year with profile observations on all seven lakes; the fitting-year check covers only three lakes ([Fitting year](experiments.md#fitting-year)).
-
-**Suggested next step.** Score each new year as it becomes available, with the σ fitted on the previous ones. The learned R and q need no fitted σ; only the depth correlation of q comes from one year, and pooling more years would make it a lake property.
-
-## 8. Physically defensible parameters { #parameters }
+## 7. Learning parameters and model behaviour { #parameters }
 
 Estimating parameters with the filter does not converge: the parameters follow the seasons and absorb the model's seasonal bias ([Joint estimation](experiments.md#joint)).
 
-**Suggested next step.** Slower updates; and compare the estimated distribution with a traditional calibration and learn model weaknesses.
+**Suggested next steps.** Try slower updates, and compare the estimates with a traditional calibration. Use them to learn which model weaknesses the parameters are trying to offset.
 
-## 9. 3D: horizontal spurious correlations { #3d }
+## 8. 3D: deep water and horizontal corrections { #3d }
 
-In 3D one buoy can correct a whole region, but with 7 members spurious horizontal correlations are a real concern, and the first runs point to the need for vertical localization ([3D](experiments.md#3d)).
+The module also works with a 3D model, with clear gains at the surface and at the thermocline ([3D results](experiments.md#3d)). Open questions:
 
-**Suggested next step.** Vertical and horizontal localization; assimilating the satellite surface temperature using scaling to adapt the vertical resolution.
+- **How should we treat deep measurements?** Filtering them shows promising results, but the effect on the lake dynamics is not clear yet.
+- **How much do we disturb the internal dynamics,** and how much is acceptable compared with the internal waves the lake already has?
+- **How do we increase the spread and correct the deep water?** Only the wind is perturbed, so the members hardly differ at depth and the filter barely acts.
+- **How far should one sensor correct, sideways and vertically?** Localization has not been tuned. Without it, part of the correction is noise.
+- **Can satellite images help?** Assimilating them works technically, but usable images are too rare for a lasting effect ([Lugano](experiments.md#3d-lugano)).
+
+**Suggested next steps.**
+
+- **Dynamics:** more idealized experiments in Murten, checking for example the tilt of the thermocline.
+- **Gentler corrections:** spread each one over several hours, so the model does not have to adjust all at once.
+- **More spread:** noise on more forcing variables, or random noise on the state at depth.
+- **Localization:** test more horizontal and vertical setups.
+- **Satellite:** assimilate surface temperature as soon as more frequent, high-quality images are available.
+
+The most promising setup could be satellite images at the surface combined with filtered profiles below ([3D results](experiments.md#3d)), but more testing is needed.
+
+## Practical next steps { #practical }
+
+A quick list to pick up:
+
+- **From beta to standard:** run a trial period with checks, then remove the beta label.
+- **Learn the errors on the go (1D):** continue testing and developing the [learned R and q](experiments.md#uncertainty-band) idea: find a satisfactory way to define and justify the model error from the recent gaps between model and observations, before assimilation.
+- **Better forecast bands (1D, [problem 1](#forecast-bands)):** store the MeteoSwiss ensemble forecasts, then repeat the 7-day forecast tests with them instead of observed weather. Add the learned model error, possibly the parameter error, and check the bands.
+- **Decision support:** pick one or two concrete uses with the Canton of Ticino.
+- **Model development:** use the daily corrections to find where and when the model is wrong, and improve it there (e.g. a better oxygen loss near the lake bed).
+- **Oxygen:** from tests to daily use, for lakes with an oxygen profiler ([Oxygen](experiments.md#to2-profiler)).
+- **Continuing 3D experiments, from research to operational setup:** more spread at depth, gentler corrections that don't disturb the internal dynamics. Once a setup is found, run it automatically every day.
+- **Satellite data in 3D:** regular images, assimilated together with filtered buoy profiles.
